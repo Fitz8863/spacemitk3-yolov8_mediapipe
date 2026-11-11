@@ -194,7 +194,7 @@ struct Capture {
     void start(const std::string& device, const std::string& selected) {
         backend = selected;
         gchar* escaped = g_strescape(device.c_str(), nullptr);
-        description = "v4l2src device=\"" + std::string(escaped) + "\" io-mode=2 ! image/jpeg,width=" +
+        description = "v4l2src device=\"" + std::string(escaped) + "\" io-mode=2 extra-controls=\"c,exposure_dynamic_framerate=0\" ! image/jpeg,width=" +
             std::to_string(width) + ",height=" + std::to_string(height) +
             ",framerate=" + std::to_string(fps) + "/1 ! " +
             (selected == "vpu" ? "spacemitdec name=vpu_decoder code-type=9 doceder-parse=false ! " :

@@ -4,79 +4,178 @@ from pathlib import Path
 import numpy as np
 from .configuration import ROOT
 
+
 def bind_cpu():
     os.sched_setaffinity(0,set(range(8)))
+
 
 def load_library(name):
     return C.CDLL(str(ROOT/'build'/name),mode=C.RTLD_GLOBAL)
 
+
 def setup_function(lib,name,result,args):
     f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
 
-def capture(cfg,shared,stop,start,events,out):
-    handle=gpu=None;lib=None
+
+def stream_config(cfg, stream_name):
+    streams=cfg['streams']
+    if isinstance(streams, dict):
+        return streams[stream_name]
+    for stream in streams:
+        if stream.get('name') == stream_name:
+            return stream
+    raise KeyError(f'Unknown stream: {stream_name}')
+
+
+def source_kind(stream):
+    kind=stream.get('type') or stream.get('kind')
+    if kind:
+        return kind
+    source=str(stream.get('source',''))
+    return 'camera' if source.startswith('/dev/video') or source.isdigit() else 'file'
+
+
+def _setup_gpu(lib):
+    setup_function(lib,'gp_create',C.c_void_p,[C.c_int,C.c_int])
+    setup_function(lib,'gp_run',C.c_int,[C.c_void_p,C.c_void_p,C.c_int,C.c_int,C.c_void_p,C.c_size_t,C.POINTER(C.c_float),C.POINTER(C.c_int),C.POINTER(C.c_int),C.POINTER(C.c_double)])
+    setup_function(lib,'gp_error',C.c_char_p,[])
+    setup_function(lib,'gp_device',C.c_char_p,[C.c_void_p])
+    setup_function(lib,'gp_close',None,[C.c_void_p])
+
+
+def capture_source(stream_name,cfg,shared,stop,start,events,out):
+    handle=gpu=None;lib=None;kind=None;read_fn=None;close_fn=None;status_fn=None
     try:
         bind_cpu()
         lib=load_library('liball_camera.so')
-        setup_function(lib,'cam_open',C.c_void_p,[C.c_char_p,C.c_int,C.c_int,C.c_int,C.c_char_p])
-        setup_function(lib,'cam_read',C.c_int,[C.c_void_p,C.c_void_p,C.c_size_t,C.POINTER(C.c_double),C.c_int])
-        setup_function(lib,'cam_error',C.c_char_p,[]);setup_function(lib,'cam_status',C.c_char_p,[C.c_void_p]);setup_function(lib,'cam_close',None,[C.c_void_p])
-        setup_function(lib,'gp_create',C.c_void_p,[C.c_int,C.c_int])
-        setup_function(lib,'gp_run',C.c_int,[C.c_void_p,C.c_void_p,C.c_int,C.c_int,C.c_void_p,C.c_size_t,C.POINTER(C.c_float),C.POINTER(C.c_int),C.POINTER(C.c_int),C.POINTER(C.c_double)])
-        setup_function(lib,'gp_error',C.c_char_p,[]);setup_function(lib,'gp_device',C.c_char_p,[C.c_void_p]);setup_function(lib,'gp_close',None,[C.c_void_p])
         import cv2
         cv2.setNumThreads(1)
-        while not stop.is_set() and not start.wait(.2):pass
-        if stop.is_set():return
-        cam=cfg['camera']
-        handle=lib.cam_open(cam['device'].encode(),cam['width'],cam['height'],cam['fps'],cam['decoder'].encode())
-        if not handle:raise RuntimeError(lib.cam_error().decode())
-        gpu=lib.gp_create(640,640)
-        if not gpu:raise RuntimeError(lib.gp_error().decode())
-        nv12=np.empty((cam['height']*3//2,cam['width']),np.uint8);tensor=np.empty((3,640,640),np.float32)
+        _setup_gpu(lib)
+        stream=stream_config(cfg,stream_name)
+        kind=source_kind(stream)
+        decoder=stream.get('decoder','vpu')
+        if kind == 'camera':
+            setup_function(lib,'cam_open',C.c_void_p,[C.c_char_p,C.c_int,C.c_int,C.c_int,C.c_char_p])
+            setup_function(lib,'cam_read',C.c_int,[C.c_void_p,C.c_void_p,C.c_size_t,C.POINTER(C.c_double),C.c_int])
+            setup_function(lib,'cam_error',C.c_char_p,[])
+            setup_function(lib,'cam_status',C.c_char_p,[C.c_void_p])
+            setup_function(lib,'cam_close',None,[C.c_void_p])
+            source=str(stream['source'])
+            width=int(stream['width']);height=int(stream['height']);fps=int(stream['fps'])
+            open_fn=lambda: lib.cam_open(source.encode(),width,height,fps,str(decoder).encode())
+            read_fn=lib.cam_read;close_fn=lib.cam_close;status_fn=lib.cam_status
+            error_fn=lib.cam_error
+        elif kind == 'file':
+            setup_function(lib,'file_open',C.c_void_p,[C.c_char_p,C.c_int,C.c_char_p])
+            setup_function(lib,'file_read',C.c_int,[C.c_void_p,C.c_void_p,C.c_size_t,C.POINTER(C.c_double),C.c_int])
+            setup_function(lib,'file_error',C.c_char_p,[])
+            setup_function(lib,'file_status',C.c_char_p,[C.c_void_p])
+            setup_function(lib,'file_close',None,[C.c_void_p])
+            source=str(stream['source'])
+            loop=1 if stream.get('loop',True) else 0
+            open_fn=lambda: lib.file_open(source.encode(),loop,str(decoder).encode())
+            read_fn=lib.file_read;close_fn=lib.file_close;status_fn=lib.file_status
+            error_fn=lib.file_error
+            width=int(stream.get('width',0));height=int(stream.get('height',0));fps=int(stream.get('fps',0))
+        else:
+            raise ValueError(f'Unsupported stream type: {kind}')
+        while not stop.is_set() and not start.wait(.2):
+            pass
+        if stop.is_set():
+            return
+        handle=open_fn()
+        if not handle:
+            raise RuntimeError(error_fn().decode(errors='replace'))
+        info=json.loads(status_fn(handle).decode())
+        actual_width=int(info.get('width',width));actual_height=int(info.get('height',height))
+        actual_fps=float(info.get('fps',fps or 0))
+        if width and actual_width != width or height and actual_height != height:
+            raise RuntimeError(f'{stream_name} dimensions mismatch: configured {width}x{height}, actual {actual_width}x{actual_height}')
+        if actual_width <= 0 or actual_height <= 0 or actual_width % 2 or actual_height % 2:
+            raise RuntimeError(f'{stream_name} has invalid NV12 dimensions {actual_width}x{actual_height}')
+        width,height=actual_width,actual_height
+        prepare_tensor=bool(stream.get('prepare_tensor', kind == 'file'))
+        if prepare_tensor:
+            gpu=lib.gp_create(640,640)
+            if not gpu:
+                raise RuntimeError(lib.gp_error().decode(errors='replace'))
+        info.update({'stream':stream_name,'kind':kind,'source':source,'prepare_tensor':prepare_tensor})
+        if gpu:
+            info['gpu']=lib.gp_device(gpu).decode(errors='replace')
+        source_path=Path(out,f'{stream_name}.source.json')
+        source_path.write_text(json.dumps(info,indent=2,ensure_ascii=False)+'\n')
+        if stream_name == 'camera':
+            Path(out,'camera.json').write_text(json.dumps(info,indent=2,ensure_ascii=False)+'\n')
+        events.put({'kind':'source','source':stream_name,'info':info,'pid':os.getpid()})
+        nv12=np.empty((height*3//2,width),np.uint8)
         scale=C.c_float();px=C.c_int();py=C.c_int();gpu_ms=C.c_double();pts=C.c_double()
-        info=json.loads(lib.cam_status(handle).decode());info['gpu']=lib.gp_device(gpu).decode()
-        Path(out,'camera.json').write_text(json.dumps(info,indent=2)+'\n');events.put({'kind':'camera','info':info,'pid':os.getpid()})
-        seq=0;last=time.monotonic();timeouts=0;next_frame=time.monotonic();prepare_fps=cfg['pipeline'].get('prepare_fps',30)
-        with Path(out,'capture.csv').open('w',buffering=1) as f:
-            w=csv.writer(f);w.writerow(['sequence','captured_at','source_pts_ms','gpu_ms','prepare_ms'])
+        seq=0;last_report=time.monotonic();timeouts=0;next_frame=time.monotonic()
+        prepare_fps=float(cfg['pipeline'].get('prepare_fps',actual_fps or 30))
+        # A file appsink is clock-paced and drops stale samples; the same bounded
+        # cadence keeps camera and file routes from spending CPU on unused frames.
+        with Path(out,f'{stream_name}.capture.csv').open('w',buffering=1) as f:
+            writer=csv.writer(f)
+            writer.writerow(['sequence','captured_at','source_pts_ms','gpu_ms','prepare_ms','published'])
             while not stop.is_set():
                 delay=next_frame-time.monotonic()
-                if delay>0 and stop.wait(delay):break
+                if delay>0 and stop.wait(delay):
+                    break
                 next_frame=max(next_frame+1/prepare_fps,time.monotonic())
-                ok=lib.cam_read(handle,nv12.ctypes.data,nv12.nbytes,C.byref(pts),1000)
-                if ok<0:raise RuntimeError(lib.cam_error().decode())
-                if ok==0:
+                ok=read_fn(handle,nv12.ctypes.data,nv12.nbytes,C.byref(pts),1000)
+                if ok == 2:
+                    events.put({'kind':'eof','source':stream_name,'pid':os.getpid(),'sequence':seq})
+                    break
+                if ok < 0:
+                    raise RuntimeError(error_fn().decode(errors='replace'))
+                if ok == 0:
                     timeouts+=1
-                    if timeouts>=10:raise RuntimeError('Camera timed out for 10 seconds')
+                    if timeouts >= 10:
+                        raise RuntimeError(f'{stream_name} timed out for 10 seconds')
                     continue
                 timeouts=0;captured=time.monotonic()
-                with shared.capture_count.get_lock():shared.capture_count.value+=1
+                with shared.capture_count.get_lock():
+                    shared.capture_count.value+=1
                 slot=shared.reserve(seq)
+                published=False
                 if slot is not None:
                     try:
                         tensor=slot['arrays']['tensor']
-                        if lib.gp_run(gpu,nv12.ctypes.data,cam['width'],cam['height'],tensor.ctypes.data,tensor.size,C.byref(scale),C.byref(px),C.byref(py),C.byref(gpu_ms)):
-                            raise RuntimeError(lib.gp_error().decode())
+                        if prepare_tensor:
+                            if lib.gp_run(gpu,nv12.ctypes.data,width,height,tensor.ctypes.data,tensor.size,C.byref(scale),C.byref(px),C.byref(py),C.byref(gpu_ms)):
+                                raise RuntimeError(lib.gp_error().decode(errors='replace'))
                         bgr=slot['arrays']['bgr'];preview=slot['arrays']['preview']
                         cv2.cvtColor(nv12,cv2.COLOR_YUV2BGR_NV12,dst=bgr)
                         cv2.resize(bgr,(shared.pw,shared.ph),dst=preview,interpolation=cv2.INTER_LINEAR)
-                        if seq==0:
-                            cv2.imwrite(str(Path(out)/'camera-first.png'),bgr)
-                            Path(out,'payload-check.json').write_text(json.dumps({'bgr_mean':float(bgr.mean()),'bgr_std':float(bgr.std()),'nv12_min':int(nv12.min()),'nv12_max':int(nv12.max()),'frame_sequence':seq},indent=2)+'\n')
+                        if seq == 0:
+                            cv2.imwrite(str(Path(out,f'{stream_name}.first.png')),bgr)
+                            if stream_name == 'camera':
+                                Path(out,'payload-check.json').write_text(json.dumps({'bgr_mean':float(bgr.mean()),'bgr_std':float(bgr.std()),'nv12_min':int(nv12.min()),'nv12_max':int(nv12.max()),'frame_sequence':seq},indent=2)+'\n')
                         shared.commit(slot,captured,pts.value,scale.value,px.value,py.value,gpu_ms.value)
+                        published=True
                     except BaseException:
                         shared.abort(slot)
                         raise
-                w.writerow([seq,captured,pts.value,gpu_ms.value,(time.monotonic()-captured)*1000]);seq+=1
-                if time.monotonic()-last>=2:
-                    events.put({'kind':'capture','count':seq,'published':shared.prepared_count.value,'dropped_before_publish':shared.skipped_publish.value,'time':time.monotonic(),'pid':os.getpid()});last=time.monotonic()
-        Path(out,'camera.final.json').write_text(lib.cam_status(handle).decode()+'\n')
+                writer.writerow([seq,captured,pts.value,gpu_ms.value,(time.monotonic()-captured)*1000,int(published)])
+                seq+=1
+                if time.monotonic()-last_report>=2:
+                    events.put({'kind':'capture','source':stream_name,'count':seq,'published':shared.prepared_count.value,'dropped_before_publish':shared.skipped_publish.value,'time':time.monotonic(),'pid':os.getpid()})
+                    last_report=time.monotonic()
+        final=json.loads(status_fn(handle).decode())
+        final.update({'stream':stream_name,'kind':kind,'source':source})
+        Path(out,f'{stream_name}.source.final.json').write_text(json.dumps(final,indent=2,ensure_ascii=False)+'\n')
     except BaseException as e:
-        events.put({'kind':'error','name':'capture','error':str(e),'trace':traceback.format_exc()});stop.set()
+        events.put({'kind':'error','name':f'source:{stream_name}','source':stream_name,'error':str(e),'trace':traceback.format_exc()})
+        stop.set()
     finally:
-        if gpu:lib.gp_close(gpu)
-        if handle:lib.cam_close(handle)
+        if gpu and lib:
+            lib.gp_close(gpu)
+        if handle and close_fn:
+            close_fn(handle)
+
+
+def capture(cfg,shared,stop,start,events,out,stream_name='camera'):
+    return capture_source(stream_name,cfg,shared,stop,start,events,out)
+
 
 def verify_yolo(lib,handle,config):
     from mediapi_hand.ep_affinity import worker_snapshot,compare_workers
@@ -87,6 +186,7 @@ def verify_yolo(lib,handle,config):
     run();before=worker_snapshot()
     for _ in range(5):run()
     return compare_workers(before,worker_snapshot(),[int(x) for x in config['ep_affinity'].split(';')])
+
 
 class _LatestResult:
     """One owned result waiting for UI; replacement never blocks inference."""
@@ -119,7 +219,8 @@ class _LatestResult:
     def dropped(self):
         with self.condition:return self.replaced
 
-def model_worker(name,cfg,shared,stop,events,out):
+
+def model_worker(name,cfg,shared,stop,events,out,source_name=None):
     model=handle=lib=None;cv2=None;inference_thread=None;mailbox=_LatestResult()
     counts_lock=threading.Lock()
     counts={'inferred_frames':0,'inference_cpu_s':0.,'inference_wall_s':0.,
@@ -145,6 +246,7 @@ def model_worker(name,cfg,shared,stop,events,out):
             if not handle:raise RuntimeError(lib.yolo_error().decode())
             binding=verify_yolo(lib,handle,config)
         bind_cpu()
+        route=source_name or cfg.get('routes',{}).get(name,'camera')
         title={'mediapi':'MediaPipe | EP11','yolov8n':'YOLOv8n | EP8','yolov8s':'YOLOv8s | EP9,10'}[name]
         if display:
             cv2.namedWindow(title,cv2.WINDOW_NORMAL|cv2.WINDOW_GUI_NORMAL)
@@ -199,14 +301,14 @@ def model_worker(name,cfg,shared,stop,events,out):
                             with counts_lock:counts['cancelled_results']+=1
                             break
             except BaseException as exc:
-                error={'kind':'error','name':name,'error':str(exc),
+                error={'kind':'error','name':name,'source':route,'error':str(exc),
                        'trace':traceback.format_exc()}
                 events.put(error);stop.set()
             finally:mailbox.close()
 
         inference_thread=threading.Thread(target=infer_latest,name=name+'-infer')
         inference_thread.start()
-        events.put({'kind':'ready','name':name,'pid':os.getpid(),'binding':binding,
+        events.put({'kind':'ready','name':name,'source':route,'pid':os.getpid(),'binding':binding,
                     'pipeline':'inference thread + main-thread latest-result UI'})
         begin=time.monotonic();last_report=begin;last_displayed=-1
         with Path(out,name+'.csv').open('w',newline='',buffering=1) as f:
@@ -236,7 +338,7 @@ def model_worker(name,cfg,shared,stop,events,out):
                     elapsed=max(.001,time.monotonic()-begin)
                     with counts_lock:inferred=counts['inferred_frames']
                     cv2.rectangle(preview,(0,0),(shared.pw,30),(20,20,20),-1)
-                    cv2.putText(preview,f'{name} D {(shown+1)/elapsed:.1f} | I {inferred/elapsed:.1f} FPS | objects {count} | frame {seq}',(8,22),cv2.FONT_HERSHEY_SIMPLEX,.48,(255,255,255),1,cv2.LINE_AA)
+                    cv2.putText(preview,f'{name} [{route}] D {(shown+1)/elapsed:.1f} | I {inferred/elapsed:.1f} FPS | objects {count} | frame {seq}',(8,22),cv2.FONT_HERSHEY_SIMPLEX,.48,(255,255,255),1,cv2.LINE_AA)
                     cv2.imshow(title,preview);submitted=time.monotonic();key=cv2.waitKey(1)&255;shown+=1
                     if key in [ord('q'),27] or cv2.getWindowProperty(title,cv2.WND_PROP_VISIBLE)<1:stop.set()
                 else:submitted=None
@@ -245,7 +347,7 @@ def model_worker(name,cfg,shared,stop,events,out):
                     draw_ms=(end-draw_begin)*1000,latency_ms=(end-row['captured_at'])*1000))
                 if end-last_report>=cfg['metrics']['report_interval_s']:
                     with counts_lock:progress=dict(counts)
-                    events.put({'kind':'progress','name':name,'frames':frames,
+                    events.put({'kind':'progress','name':name,'source':route,'frames':frames,
                         'displayed':shown,'sequence':seq,'time':end,'fps':frames/(end-begin),
                         'inference_fps':progress['inferred_frames']/(end-begin),
                         'dropped_before_display':mailbox.dropped(),'pid':os.getpid(),**progress})
@@ -262,5 +364,5 @@ def model_worker(name,cfg,shared,stop,events,out):
         if handle:lib.yolo_close(handle)
         if cv2 is not None:cv2.destroyAllWindows()
         with counts_lock:final_counts=dict(counts)
-        events.put({'kind':'stopped','name':name,'frames':frames,'displayed':shown,
+        events.put({'kind':'stopped','name':name,'source':source_name,'frames':frames,'displayed':shown,
                     'dropped_before_display':mailbox.dropped(),**final_counts})

@@ -197,6 +197,7 @@ struct Timeline {
 };
 
 struct FileCapture {
+    ~FileCapture() { stream.stop(); }
     Timeline timeline;
     Pipeline stream;
     std::string path, backend, description;

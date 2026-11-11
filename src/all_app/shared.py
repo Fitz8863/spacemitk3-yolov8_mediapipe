@@ -3,7 +3,7 @@ import ctypes
 import numpy as np
 
 class SharedFrames:
-    def __init__(self,ctx,width,height,preview_width,slots):
+    def __init__(self,ctx,width,height,preview_width,slots,consumers=None):
         if slots<2:raise ValueError('At least two shared slots are required')
         self.width,self.height,self.slots=width,height,slots
         self.pw=min(preview_width,width);self.ph=max(2,int(height*self.pw/width))
@@ -21,7 +21,12 @@ class SharedFrames:
         self.latest=ctx.RawValue(ctypes.c_longlong,-1)
         self.latest_index=ctx.RawValue(ctypes.c_int,-1)
         self.skipped_publish=ctx.RawValue(ctypes.c_longlong,0)
-        self.events={k:ctx.Event() for k in ['yolov8n','yolov8s','mediapi']}
+        if not consumers:
+            consumers=['yolov8n','yolov8s','mediapi']
+        self.consumers=tuple(consumers)
+        if not self.consumers or len(set(self.consumers)) != len(self.consumers):
+            raise ValueError('Shared frame consumers must be non-empty and unique')
+        self.events={k:ctx.Event() for k in self.consumers}
         self.capture_count=ctx.Value('q',0);self.prepared_count=ctx.Value('q',0)
 
     def arrays(self,index):
