@@ -227,5 +227,31 @@
     "report_interval_s": 2,
     "warmup_s": 10,
     "sample_s": 60
+  },
+  "streams": [
+    {
+      "name": "camera",
+      "type": "camera",
+      "source": "/dev/video1",
+      "width": 1280,
+      "height": 720,
+      "fps": 30,
+      "decoder": "vpu"
+    },
+    {
+      "name": "video",
+      "type": "file",
+      "source": "../yolov8_test/videos/mot16-09-1080p30.mp4",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "loop": true,
+      "decoder": "vpu"
+    }
+  ],
+  "routes": {
+    "mediapi": "camera",
+    "yolov8n": "video",
+    "yolov8s": "video"
   }
 }
