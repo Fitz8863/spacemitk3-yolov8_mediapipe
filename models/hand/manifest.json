@@ -1,0 +1,16 @@
+{
+  "source": "models/hand_landmarker.task; converted original ONNX with fp16 weights/activations and fp32 I/O",
+  "threads": 2,
+  "files": {
+    "hand_detector.onnx": "00f44be5594e9a55efe49d0708886ab30a3da5c057f74956876fdb15b63c6d0f",
+    "hand_landmarks_detector.onnx": "4e907034d4ceec079320098bef8c28acd629d1a97754b3edf72d923030f3966c",
+    "hand_landmarks_detector_batch2.onnx": "ed746fd49ec60d793f23b829baf0cf1cf93d4ae7b2e1e2c1716d635506320278"
+  },
+  "batch2": {
+    "source": "hand_landmarks_detector.onnx",
+    "change": "Activation batch dimensions 1 to 2; graph nodes, FP16 precision and all 105 initializers unchanged",
+    "initializer_sha256": "02e08bdeb065fd9a3958152261b4de9e63cdfc67b72b7cfd585cd4e88a3de1ef",
+    "raw_weight_sha256": "2e491d8dcb5e2eff56874d775b625589b90e5c0b384f892abd1d1fd5005b9d4a",
+    "validation": "2026-11-11: real EP11 zero/random ROI pair outputs bitwise identical to two original batch1 calls; this is not an accuracy acceptance test"
+  }
+}

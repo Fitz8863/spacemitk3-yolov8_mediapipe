@@ -1,0 +1,39 @@
+﻿MediaPipe Hand Landmarker 手部关键点模型 — 说明
+==================================================
+
+文件
+----
+hand_landmarker.task
+  大小：7,819,105 字节
+  SHA256：fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
+  内容（.task 为 ZIP 格式，内含两个 TensorFlow Lite 模型）：
+    - hand_detector.tflite（2,339,878 字节）：手掌检测，找出画面中的手
+    - hand_landmarks_detector.tflite（5,478,949 字节）：手部 21 个关键点（骨架）
+
+来源与版权
+----------
+- 模型：Google MediaPipe Hand Landmarker（float16 版本）
+- 版权所有：Copyright Google LLC
+- 许可证：Apache License 2.0（全文见本包 LICENSE-Apache-2.0.txt）
+- 官方下载地址（本文件即从此地址下载）：
+  https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
+- 官方说明与模型卡（适用范围、局限性、公平性评估）：
+  https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker
+
+本文件为原始文件，未做任何修改。
+注意：官方地址中的 latest 指向最新版本，Google 更新后重新下载可能得到不同的文件；
+如需确认与本包一致，请核对上面的 SHA256（Windows：certutil -hashfile hand_landmarker.task SHA256）。
+
+使用方式（参考）
+----------------
+- Python：pip install mediapipe，使用 mediapipe.tasks.python.vision.HandLandmarker，
+  通过 BaseOptions(model_asset_path='hand_landmarker.task') 或 model_asset_buffer（文件字节）加载。
+- 也可用于 MediaPipe 的 Android / iOS / Web（JavaScript）版本。
+- 输入为 RGB 图像；输出每只手 21 个关键点（图像坐标与世界坐标）及左右手判断。
+
+许可说明
+--------
+本模型依据 Apache License 2.0 提供。再次分发时请保留本说明、版权声明和许可证文件；
+如对模型做了修改，请注明修改内容。模型按“原样”提供，不附带任何明示或默示的保证。
+
+提供方：ANST（转发，未修改）

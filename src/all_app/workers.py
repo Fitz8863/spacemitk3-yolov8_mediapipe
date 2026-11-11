@@ -1,0 +1,266 @@
+import ctypes as C
+import csv,json,os,time,traceback,threading
+from pathlib import Path
+import numpy as np
+from .configuration import ROOT
+
+def bind_cpu():
+    os.sched_setaffinity(0,set(range(8)))
+
+def load_library(name):
+    return C.CDLL(str(ROOT/'build'/name),mode=C.RTLD_GLOBAL)
+
+def setup_function(lib,name,result,args):
+    f=getattr(lib,name);f.restype=result;f.argtypes=args;return f
+
+def capture(cfg,shared,stop,start,events,out):
+    handle=gpu=None;lib=None
+    try:
+        bind_cpu()
+        lib=load_library('liball_camera.so')
+        setup_function(lib,'cam_open',C.c_void_p,[C.c_char_p,C.c_int,C.c_int,C.c_int,C.c_char_p])
+        setup_function(lib,'cam_read',C.c_int,[C.c_void_p,C.c_void_p,C.c_size_t,C.POINTER(C.c_double),C.c_int])
+        setup_function(lib,'cam_error',C.c_char_p,[]);setup_function(lib,'cam_status',C.c_char_p,[C.c_void_p]);setup_function(lib,'cam_close',None,[C.c_void_p])
+        setup_function(lib,'gp_create',C.c_void_p,[C.c_int,C.c_int])
+        setup_function(lib,'gp_run',C.c_int,[C.c_void_p,C.c_void_p,C.c_int,C.c_int,C.c_void_p,C.c_size_t,C.POINTER(C.c_float),C.POINTER(C.c_int),C.POINTER(C.c_int),C.POINTER(C.c_double)])
+        setup_function(lib,'gp_error',C.c_char_p,[]);setup_function(lib,'gp_device',C.c_char_p,[C.c_void_p]);setup_function(lib,'gp_close',None,[C.c_void_p])
+        import cv2
+        cv2.setNumThreads(1)
+        while not stop.is_set() and not start.wait(.2):pass
+        if stop.is_set():return
+        cam=cfg['camera']
+        handle=lib.cam_open(cam['device'].encode(),cam['width'],cam['height'],cam['fps'],cam['decoder'].encode())
+        if not handle:raise RuntimeError(lib.cam_error().decode())
+        gpu=lib.gp_create(640,640)
+        if not gpu:raise RuntimeError(lib.gp_error().decode())
+        nv12=np.empty((cam['height']*3//2,cam['width']),np.uint8);tensor=np.empty((3,640,640),np.float32)
+        scale=C.c_float();px=C.c_int();py=C.c_int();gpu_ms=C.c_double();pts=C.c_double()
+        info=json.loads(lib.cam_status(handle).decode());info['gpu']=lib.gp_device(gpu).decode()
+        Path(out,'camera.json').write_text(json.dumps(info,indent=2)+'\n');events.put({'kind':'camera','info':info,'pid':os.getpid()})
+        seq=0;last=time.monotonic();timeouts=0;next_frame=time.monotonic();prepare_fps=cfg['pipeline'].get('prepare_fps',30)
+        with Path(out,'capture.csv').open('w',buffering=1) as f:
+            w=csv.writer(f);w.writerow(['sequence','captured_at','source_pts_ms','gpu_ms','prepare_ms'])
+            while not stop.is_set():
+                delay=next_frame-time.monotonic()
+                if delay>0 and stop.wait(delay):break
+                next_frame=max(next_frame+1/prepare_fps,time.monotonic())
+                ok=lib.cam_read(handle,nv12.ctypes.data,nv12.nbytes,C.byref(pts),1000)
+                if ok<0:raise RuntimeError(lib.cam_error().decode())
+                if ok==0:
+                    timeouts+=1
+                    if timeouts>=10:raise RuntimeError('Camera timed out for 10 seconds')
+                    continue
+                timeouts=0;captured=time.monotonic()
+                with shared.capture_count.get_lock():shared.capture_count.value+=1
+                slot=shared.reserve(seq)
+                if slot is not None:
+                    try:
+                        tensor=slot['arrays']['tensor']
+                        if lib.gp_run(gpu,nv12.ctypes.data,cam['width'],cam['height'],tensor.ctypes.data,tensor.size,C.byref(scale),C.byref(px),C.byref(py),C.byref(gpu_ms)):
+                            raise RuntimeError(lib.gp_error().decode())
+                        bgr=slot['arrays']['bgr'];preview=slot['arrays']['preview']
+                        cv2.cvtColor(nv12,cv2.COLOR_YUV2BGR_NV12,dst=bgr)
+                        cv2.resize(bgr,(shared.pw,shared.ph),dst=preview,interpolation=cv2.INTER_LINEAR)
+                        if seq==0:
+                            cv2.imwrite(str(Path(out)/'camera-first.png'),bgr)
+                            Path(out,'payload-check.json').write_text(json.dumps({'bgr_mean':float(bgr.mean()),'bgr_std':float(bgr.std()),'nv12_min':int(nv12.min()),'nv12_max':int(nv12.max()),'frame_sequence':seq},indent=2)+'\n')
+                        shared.commit(slot,captured,pts.value,scale.value,px.value,py.value,gpu_ms.value)
+                    except BaseException:
+                        shared.abort(slot)
+                        raise
+                w.writerow([seq,captured,pts.value,gpu_ms.value,(time.monotonic()-captured)*1000]);seq+=1
+                if time.monotonic()-last>=2:
+                    events.put({'kind':'capture','count':seq,'published':shared.prepared_count.value,'dropped_before_publish':shared.skipped_publish.value,'time':time.monotonic(),'pid':os.getpid()});last=time.monotonic()
+        Path(out,'camera.final.json').write_text(lib.cam_status(handle).decode()+'\n')
+    except BaseException as e:
+        events.put({'kind':'error','name':'capture','error':str(e),'trace':traceback.format_exc()});stop.set()
+    finally:
+        if gpu:lib.gp_close(gpu)
+        if handle:lib.cam_close(handle)
+
+def verify_yolo(lib,handle,config):
+    from mediapi_hand.ep_affinity import worker_snapshot,compare_workers
+    tensor=np.zeros((3,640,640),np.float32);boxes=np.empty((300,6),np.float32)
+    def run():
+        count=lib.yolo_run(handle,tensor.ctypes.data,tensor.size,config['conf'],1.,0,0,640,640,boxes.ctypes.data,300)
+        if count<0:raise RuntimeError(lib.yolo_error().decode())
+    run();before=worker_snapshot()
+    for _ in range(5):run()
+    return compare_workers(before,worker_snapshot(),[int(x) for x in config['ep_affinity'].split(';')])
+
+class _LatestResult:
+    """One owned result waiting for UI; replacement never blocks inference."""
+    def __init__(self):
+        self.condition=threading.Condition()
+        self.pending=None
+        self.closed=False
+        self.replaced=0
+
+    def put(self,packet):
+        with self.condition:
+            if self.closed:return False
+            if self.pending is not None:self.replaced+=1
+            self.pending=packet
+            self.condition.notify()
+            return True
+
+    def take(self,timeout=.1):
+        with self.condition:
+            if self.pending is None and not self.closed:
+                self.condition.wait(timeout)
+            packet,self.pending=self.pending,None
+            return packet
+
+    def close(self):
+        with self.condition:
+            self.closed=True
+            self.condition.notify_all()
+
+    def dropped(self):
+        with self.condition:return self.replaced
+
+def model_worker(name,cfg,shared,stop,events,out):
+    model=handle=lib=None;cv2=None;inference_thread=None;mailbox=_LatestResult()
+    counts_lock=threading.Lock()
+    counts={'inferred_frames':0,'inference_cpu_s':0.,'inference_wall_s':0.,
+            'last_inferred_sequence':-1,'cancelled_results':0}
+    error=None;shown=0;frames=0
+    try:
+        # EP discovers its own workers before this thread is restricted to X100.
+        lib=load_library('libhand_ort.so' if name=='mediapi' else 'liball_yolo.so')
+        import cv2
+        cv2.setNumThreads(1)
+        config=cfg[name];display=cfg['display']['enabled']
+        if name=='mediapi':
+            from mediapi_hand.hand_pipeline import HandPipeline,draw_hands
+            model=HandPipeline(config['models'],backend='spacemit',threads=config['intra_threads'],affinity=config['ep_affinity'],max_hands=2,detection_confidence=config['detection_confidence'],presence_confidence=config['presence_confidence'],tracking=config['tracking'],recheck_interval=config['recheck_interval'],nms_iou=config['nms_iou'],association_iou=config['association_iou'],cpu_optimization=config['cpu_optimization'],landmark_overlap=config['landmark_overlap'],landmark_batch=config['landmark_batch'])
+            binding={k:getattr(model,k).binding for k in ['palm','landmark','landmark_batch'] if getattr(model,k,None) is not None}
+            if not all(row['verified'] and row['observed_cpus']==[11] for row in binding.values()):
+                raise RuntimeError('MediaPipe actual EP binding differs from [11]')
+        else:
+            setup_function(lib,'yolo_create',C.c_void_p,[C.c_char_p,C.c_int,C.c_char_p])
+            setup_function(lib,'yolo_run',C.c_int,[C.c_void_p,C.c_void_p,C.c_size_t,C.c_float,C.c_float,C.c_int,C.c_int,C.c_int,C.c_int,C.c_void_p,C.c_size_t])
+            setup_function(lib,'yolo_error',C.c_char_p,[]);setup_function(lib,'yolo_close',None,[C.c_void_p])
+            handle=lib.yolo_create(config['model'].encode(),config['intra_threads'],config['ep_affinity'].encode())
+            if not handle:raise RuntimeError(lib.yolo_error().decode())
+            binding=verify_yolo(lib,handle,config)
+        bind_cpu()
+        title={'mediapi':'MediaPipe | EP11','yolov8n':'YOLOv8n | EP8','yolov8s':'YOLOv8s | EP9,10'}[name]
+        if display:
+            cv2.namedWindow(title,cv2.WINDOW_NORMAL|cv2.WINDOW_GUI_NORMAL)
+            cv2.resizeWindow(title,shared.pw,shared.ph);cv2.moveWindow(title,*cfg['display']['positions'][name])
+
+        def infer_latest():
+            nonlocal error
+            last=-1
+            try:
+                bind_cpu()
+                boxes=np.empty((300,6),np.float32) if name!='mediapi' else None
+                # Counts every completed inference, including replaced results.
+                with Path(out,name+'.inference.csv').open('w',newline='',buffering=1) as f:
+                    writer=csv.DictWriter(f,fieldnames=['sequence','captured_at',
+                        'inference_started_at','inference_completed_at','infer_ms',
+                        'objects','palm_runs','landmark_runs','skipped_input'])
+                    writer.writeheader()
+                    while not stop.is_set():
+                        packet=shared.consume(name,last,stop)
+                        if packet is None:break
+                        try:
+                            meta=packet['meta'];seq=int(meta[0])
+                            if seq<=last:raise RuntimeError('Input sequence repeated or went backwards')
+                            skipped=max(0,seq-last-1) if last>=0 else 0
+                            started=time.monotonic();cpu_started=time.thread_time();extra={}
+                            if name=='mediapi':
+                                hands,stats=model.process(packet['bgr']);count=len(hands)
+                                extra={'palm_runs':stats['palm_runs'],'landmark_runs':stats['landmark_runs']}
+                                detections=None
+                            else:
+                                count=lib.yolo_run(handle,packet['tensor'].ctypes.data,packet['tensor'].size,config['conf'],float(meta[3]),int(meta[4]),int(meta[5]),shared.width,shared.height,boxes.ctypes.data,300)
+                                if count<0:raise RuntimeError(lib.yolo_error().decode())
+                                # Next Run reuses boxes; transfer independent storage.
+                                detections=boxes[:count].copy();hands=None
+                        finally:
+                            shared.release(packet)
+                        done=time.monotonic();cpu_done=time.thread_time()
+                        row=dict(sequence=seq,captured_at=float(meta[1]),
+                            inference_started_at=started,inference_completed_at=done,
+                            infer_ms=(done-started)*1000,objects=count,
+                            skipped_input=skipped,**extra)
+                        writer.writerow(row)
+                        with counts_lock:
+                            counts['inferred_frames']+=1
+                            counts['inference_cpu_s']+=cpu_done-cpu_started
+                            counts['inference_wall_s']+=done-started
+                            counts['last_inferred_sequence']=seq
+                        result={'row':row,'preview':packet['preview'],
+                                'hands':hands,'boxes':detections}
+                        last=seq
+                        if stop.is_set() or not mailbox.put(result):
+                            with counts_lock:counts['cancelled_results']+=1
+                            break
+            except BaseException as exc:
+                error={'kind':'error','name':name,'error':str(exc),
+                       'trace':traceback.format_exc()}
+                events.put(error);stop.set()
+            finally:mailbox.close()
+
+        inference_thread=threading.Thread(target=infer_latest,name=name+'-infer')
+        inference_thread.start()
+        events.put({'kind':'ready','name':name,'pid':os.getpid(),'binding':binding,
+                    'pipeline':'inference thread + main-thread latest-result UI'})
+        begin=time.monotonic();last_report=begin;last_displayed=-1
+        with Path(out,name+'.csv').open('w',newline='',buffering=1) as f:
+            writer=csv.DictWriter(f,fieldnames=['sequence','captured_at','inference_started_at','inference_completed_at','display_submitted_at','completed_at','infer_ms','draw_ms','latency_ms','objects','palm_runs','landmark_runs','skipped_input'])
+            writer.writeheader()
+            while not stop.is_set():
+                result=mailbox.take(timeout=.05)
+                if result is None:
+                    if display:
+                        key=cv2.waitKey(1)&255
+                        if key in [ord('q'),27] or cv2.getWindowProperty(title,cv2.WND_PROP_VISIBLE)<1:
+                            stop.set()
+                    if mailbox.closed:break
+                    continue
+                row=result['row'];seq=row['sequence']
+                if seq<=last_displayed:raise RuntimeError('Display sequence repeated or went backwards')
+                preview=result['preview'];count=row['objects'];draw_begin=time.monotonic()
+                if display:
+                    if name=='mediapi':draw_hands(preview,result['hands'],shared.pw/shared.width,False)
+                    else:
+                        for box in result['boxes']:
+                            x1,y1,x2,y2,score,cls=box;sx=shared.pw/shared.width;sy=shared.ph/shared.height
+                            a=(int(x1*sx),int(y1*sy));b=(int(x2*sx),int(y2*sy))
+                            cv2.rectangle(preview,a,b,(40,190,255),2)
+                            text=f"{config['classes'][int(cls)]} {score:.2f}"
+                            cv2.putText(preview,text,(a[0],max(38,a[1]-4)),cv2.FONT_HERSHEY_SIMPLEX,.45,(40,190,255),1,cv2.LINE_AA)
+                    elapsed=max(.001,time.monotonic()-begin)
+                    with counts_lock:inferred=counts['inferred_frames']
+                    cv2.rectangle(preview,(0,0),(shared.pw,30),(20,20,20),-1)
+                    cv2.putText(preview,f'{name} D {(shown+1)/elapsed:.1f} | I {inferred/elapsed:.1f} FPS | objects {count} | frame {seq}',(8,22),cv2.FONT_HERSHEY_SIMPLEX,.48,(255,255,255),1,cv2.LINE_AA)
+                    cv2.imshow(title,preview);submitted=time.monotonic();key=cv2.waitKey(1)&255;shown+=1
+                    if key in [ord('q'),27] or cv2.getWindowProperty(title,cv2.WND_PROP_VISIBLE)<1:stop.set()
+                else:submitted=None
+                end=time.monotonic();frames+=1;last_displayed=seq
+                writer.writerow(dict(row,display_submitted_at=submitted,completed_at=end,
+                    draw_ms=(end-draw_begin)*1000,latency_ms=(end-row['captured_at'])*1000))
+                if end-last_report>=cfg['metrics']['report_interval_s']:
+                    with counts_lock:progress=dict(counts)
+                    events.put({'kind':'progress','name':name,'frames':frames,
+                        'displayed':shown,'sequence':seq,'time':end,'fps':frames/(end-begin),
+                        'inference_fps':progress['inferred_frames']/(end-begin),
+                        'dropped_before_display':mailbox.dropped(),'pid':os.getpid(),**progress})
+                    last_report=end
+    except BaseException as e:
+        error={'kind':'error','name':name,'error':str(e),'trace':traceback.format_exc()}
+        events.put(error);stop.set()
+    finally:
+        # Do not delete sessions/scratch while native Run remains active. The
+        # parent process join handles a genuinely stuck native call.
+        stop.set();mailbox.close()
+        if inference_thread is not None:inference_thread.join()
+        if model is not None:model.close()
+        if handle:lib.yolo_close(handle)
+        if cv2 is not None:cv2.destroyAllWindows()
+        with counts_lock:final_counts=dict(counts)
+        events.put({'kind':'stopped','name':name,'frames':frames,'displayed':shown,
+                    'dropped_before_display':mailbox.dropped(),**final_counts})
