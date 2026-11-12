@@ -36,6 +36,6 @@ python3 verify.py outputs/本次目录 --require-two-hands
 
 每次生成`outputs/YYYYMMDD-HHMMSS-*`，记录六模型的推理/显示CSV、两路源后端/采集CSV/首帧、PID、设备所有权和实际EP核。预热10秒后每60秒生成`summary.json`，推理FPS与显示FPS分别统计。MediaPipe CSV另外记录掌检、关键点、前后处理耗时。
 
-严格双手验收要求两路MediaPipe各有至少90%结果检出双手，同时六路显示均达到20 FPS并通过固定EP核检查。空场景或部分双手场景不代表完整双手验收。历史记录和最新实测边界见`VALIDATION.md`。
+当前性能目标是六路显示均达到20 FPS并通过固定EP核检查，同时保留双手识别；用户不要求性能统计窗口内持续出现双手。`--require-two-hands`用于额外的双手专项检查，要求两路MediaPipe各有至少90%结果检出双手。历史记录和最新实测边界见`VALIDATION.md`。
 
 本地Git：`main`为单源基线；`dual-input`为此前三模型版本；当前`dual-camera-six-models`为每摄像头三个模型的修正版。切换前正常停止应用，原生源码变化后执行`./build.sh`。全部提交留在本地，不推送远端。`outputs/historical-configs/`内的旧三模型配置仅留作历史参考，当前六模型加载器不会接受旧路由。

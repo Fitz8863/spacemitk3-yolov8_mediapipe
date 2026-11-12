@@ -139,3 +139,11 @@ python3 verify.py outputs/20261111-215339-176811
 当前严格双手模式正确失败：双手覆盖为0。CPU离线合成截图的多组尝试也未检出双手，见 `outputs/dual-hand-diagnostic/cpu-check.json`，没有接入实际输入，也没有把它作为性能或现场双手证据。真人双手验收仍等待现场配合，目标未标记完成。
 
 2026-11-11 22:16再核验：当前进程455219/455223～455226均存活，只有capture持有相机与VPU。最近窗口20.051/20.784/20.817FPS，所有EP核正确；实时截图为无人的工位，累计5875条MediaPipe结果均0手。连续三轮目标运行仍缺真人双手场景，目标转为等待现场配合（blocked），应用保留运行；没有将空场景测速当作完整验收。状态证据 `outputs/awaiting-live-hands.json`。
+
+## 手部逐手重叠对照（2026-11-12）
+
+使用两摄像头各自保存的真实双手帧，原模型、CPU裁剪和EP核不变。单路EP11测试三轮交错顺序，batch2为23.833/23.588FPS，逐手重叠为24.359/23.940FPS；每种模式、每张图每轮60个结果，已比较的关键点、世界坐标、presence、左右手标签、handedness和ROI逐位一致，见`outputs/hand-overlap-audit/comparison.json`。这只是固定图像上的单路手部测试，不是六路桌面FPS。
+
+随后在原六组EP核做三轮交错顺序对照，每轮并发15秒：两个完整手部流水线加四个固定输入YOLO模型，均不含采集、GPU准备和显示。batch2的MediaPipe平均为 18.305/17.991FPS，逐手重叠为 17.189/16.845FPS；四个YOLO基本无收益。全部实际EP核检查通过，36个子进程均退出码0。并发退化表明单路小幅收益不能用于决定六路配置，保留原`landmark_batch=true`，未接入逐手方案。完整脚本、逐轮阶段数据和结果见`outputs/hand-overlap-audit/compare.py`、`six_repeat.py`和`six-comparison.json`。
+
+本阶段仍未实现六路20FPS；双手帧已经保存，后续诊断无需用户持续举手。
