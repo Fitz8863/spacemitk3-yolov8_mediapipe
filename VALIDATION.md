@@ -52,6 +52,25 @@ EP逐算子诊断显示单YOLOv8n中卷积约24.3ms、57个Swish激活约8.7ms�
 
 大页优化已接入，仍明确未达到六路20FPS。模型与激活函数未更换；后续继续检查手部流水线和算子实现效率。
 
+## 当前模型性能结论（2026-11-12 11:16轮）
+
+用户确认本阶段不以手数覆盖作为性能验收门槛，继续评估当前模型、640输入、原精度和固定EP核下的六路并发；双手功能仍保留，`--require-two-hands`只用于专项检查。`outputs/20261112-111638-994327/summary.json`的完整60秒桌面统计如下，六组实际EP核全部验证通过：
+
+| 摄像头 | YOLOv8n FPS | YOLOv8s FPS | MediaPipe FPS |
+|---|---:|---:|---:|
+| C930e | 16.147 | 16.613 | 14.715 |
+| Sonix | 15.914 | 16.480 | 14.382 |
+
+本轮各模型推理平均耗时约59～67ms，而20FPS总预算为50ms。此前去除采集、GPU准备和显示的固定输入六模型测试，两个YOLOv8n约18.6FPS、两个YOLOv8s约19.3FPS，说明仅继续减少前后处理不足以保证全部达标。已采用VPU解码、共享GPU YOLO准备、latest消费、手部重叠流水线及进程私有大页；GPU手部相关实验、Swish精确LUT、固定输出缓冲、运行时布局/旋钮实验未产生稳定总体收益，均未采用。当前没有找到现有模型六路稳定20FPS的方案，也没有证明绝对硬件上限。用户后续提供ReLU模型后可独立分支对照，当前不替换权重或激活函数。
+
+## VPU启动首帧修复（2026-11-12）
+
+`outputs/20261112-105309-342124/camera.first.png`出现马赛克/局部破碎；VPU启动时的错误帧未携带GStreamer错误标志。现在相机打开阶段在同一个8秒期限内读取8个有效样本并丢弃前7个，运行中拒绝`CORRUPTED`、`DECODE_ONLY`、`GAP`标志帧；被拒帧不写入模型输入，读取超时也沿用原截止时间。`cam_status()`新增`startup_discarded`和`rejected_frames`计数。这是应用层过滤和预热，不表示底层VPU已修复，也不保证所有未标记的坏帧都能识别。
+
+原生GStreamer appsrc/appsink测试在修复前因坏帧进入消费端而失败，修复后通过坏帧过滤、读取超时及目标缓冲不变检查。板端完整`unittest`共94项通过，见`outputs/camera-startup-audit/regression.log`。两台摄像头各连续冷启动3轮，均使用VPU且每次`startup_discarded=7`；保存的6张首帧在`outputs/camera-startup-audit/first-frames-montage.jpg`中经目视检查正常。该轮`rejected_frames=0`，符合启动坏帧未标记的现象；原始状态、图像与时间戳在`cold-start-result.json`。
+
+随后`outputs/20261112-111009-957807/`完成25秒六模型桌面运行，两个相机分别交付535/526帧，8个子进程均退出码0，见`outputs/camera-startup-audit/six-model.log`和该运行目录的`exit.json`。这是启动正确性与并发稳定性短测；它没有60秒性能统计窗口，也未证明双手覆盖或六路20 FPS。
+
 ---
 
 以下为2026-11-11历史单摄像头记录，涉及旧PID和三模型结果，不能作为当前六模型验收证据。

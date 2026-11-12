@@ -5,6 +5,7 @@
 #include <gst/video/video.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -81,6 +82,7 @@ struct Capture {
     std::vector<uint8_t> first;
     double first_pts = -1;
     uint64_t copied_frames = 0;
+    uint64_t rejected_frames = 0, startup_discarded = 0;
     std::atomic<uint64_t> zero_dri_frames{0};
     bool eos = false;
     std::mutex read_mutex;
@@ -129,13 +131,29 @@ struct Capture {
     }
 
     int pull(uint8_t* target, double* pts, int timeout_ms) {
-        GstSample* sample = gst_app_sink_try_pull_sample(sink,
-            static_cast<GstClockTime>(std::max(1, timeout_ms)) * GST_MSECOND);
-        if (!sample) {
-            const auto error = bus_error();
-            if (!error.empty()) throw std::runtime_error(error);
-            if (gst_app_sink_is_eos(sink)) throw std::runtime_error("Camera appsink reached EOS");
-            return 0;
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(std::max(1,timeout_ms));
+        GstSample* sample = nullptr;
+        while (true) {
+            const auto now = Clock::now();
+            if (now >= deadline) return 0;
+            const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-now).count();
+            sample = gst_app_sink_try_pull_sample(sink,static_cast<GstClockTime>(remaining));
+            if (!sample) {
+                const auto error = bus_error();
+                if (!error.empty()) throw std::runtime_error(error);
+                if (gst_app_sink_is_eos(sink)) throw std::runtime_error("Camera appsink reached EOS");
+                return 0;
+            }
+            GstBuffer* buffer = gst_sample_get_buffer(sample);
+            if (buffer && (GST_BUFFER_FLAG_IS_SET(buffer,GST_BUFFER_FLAG_CORRUPTED) ||
+                           GST_BUFFER_FLAG_IS_SET(buffer,GST_BUFFER_FLAG_DECODE_ONLY) ||
+                           GST_BUFFER_FLAG_IS_SET(buffer,GST_BUFFER_FLAG_GAP))) {
+                ++rejected_frames;
+                gst_sample_unref(sample);
+                continue;
+            }
+            break;
         }
         GstVideoInfo info{};
         GstCaps* caps = gst_sample_get_caps(sample);
@@ -227,8 +245,18 @@ struct Capture {
             throw std::runtime_error(why.empty() ? "Camera could not enter PLAYING" : why);
         }
         first.resize(static_cast<size_t>(width) * height * 3 / 2);
-        if (pull(first.data(), &first_pts, 8000) != 1)
-            throw std::runtime_error("Camera startup produced no frame in 8 seconds");
+        // The installed VPU also emits an unflagged error image while its
+        // output ports change size. Drain the initial decoding cycle before
+        // publishing the cached first frame; later flagged errors are rejected.
+        const int settle_frames = selected == "vpu" ? 8 : 1;
+        const auto startup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        for (int frame = 0; frame < settle_frames; ++frame) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                startup_deadline-std::chrono::steady_clock::now()).count();
+            if (remaining <= 0 || pull(first.data(), &first_pts, static_cast<int>(remaining)) != 1)
+                throw std::runtime_error("Camera startup produced no frame in 8 seconds");
+            if (frame + 1 < settle_frames) ++startup_discarded;
+        }
         std::fprintf(stderr, "CAMERA_BACKEND %s %dx%d@%d NV12 single-open\n",
                      backend.c_str(), width, height, fps);
     }
@@ -291,6 +319,8 @@ const char* cam_status(void* handle) {
            << ",\"hardware_decoder\":" << (capture.backend == "vpu" ? "true" : "false")
            << ",\"width\":" << capture.width << ",\"height\":" << capture.height
            << ",\"fps\":" << capture.fps << ",\"copied_frames\":" << capture.copied_frames
+           << ",\"rejected_frames\":" << capture.rejected_frames
+           << ",\"startup_discarded\":" << capture.startup_discarded
            << ",\"zero_dri_frames\":" << capture.zero_dri_frames.load(std::memory_order_relaxed)
            << ",\"format\":\"NV12\",\"pipeline\":" << json_string(capture.description) << '}';
     status_json = result.str(); return status_json.c_str();

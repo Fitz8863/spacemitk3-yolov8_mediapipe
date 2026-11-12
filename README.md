@@ -20,6 +20,8 @@ cd ~/projects/kehu_11.9/All
 
 C930e的DRI=0 JPEG头由原生管线兼容处理，原熵数据保持不变；两摄像头均关闭`exposure_dynamic_framerate`，避免自动曝光降低实际帧率。曝光和场景仍影响成像，首帧及真实桌面画面用于确认输入。
 
+VPU刚启动时可能输出未标记的破碎帧：采集端先读取8个有效样本，丢弃前7个，才发布首帧；运行中拒绝带`CORRUPTED`、`DECODE_ONLY`或`GAP`标志的缓冲。打开相机的总等待上限仍为8秒，`camera*.source.final.json`记录`startup_discarded`和`rejected_frames`。这是应用层规避，底层VPU仍可能报告启动错误。
+
 模型初始化后会为本进程已驻留的私有匿名内存建议使用大页，减少地址转换开销；设备和共享帧映射均排除，不修改全局内核策略。`pipeline.hugepages=false`可关闭此优化；每模型的实际结果记录在`.memory.json`。
 
 修改`config.json`中的`streams`与`routes`后重启。支持`/dev/videoN`和`/dev/v4l/by-id/`稳定设备路径。模型和源码均在All内。Q、Esc、关闭任一窗口或Ctrl+C统一退出并释放两路摄像头。
