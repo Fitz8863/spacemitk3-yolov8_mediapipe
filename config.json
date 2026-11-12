@@ -40,7 +40,8 @@
     "mode": "latest",
     "shared_slots": 3,
     "target_fps": 20,
-    "prepare_fps": 21
+    "prepare_fps": 21,
+    "hugepages": true
   },
   "yolov8n": {
     "model": "models/yolo/yolov8n.q.onnx",

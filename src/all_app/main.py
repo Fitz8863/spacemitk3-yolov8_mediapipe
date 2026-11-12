@@ -101,7 +101,7 @@ def summary(out,cfg,begin,end,before,after,pids):
         except FileNotFoundError:
             maps=''
         libraries=sorted({line.split()[-1] for line in maps.splitlines() if any(x in line for x in ['libspacemit_ep','libonnxruntime','libv4l2_linlon','libspacemit_mpp','libOpenCL','libPVR','libspert'])})
-        evidence[name]={'device_fds':fds,'libraries':libraries}
+        evidence[name]={'device_fds':fds,'libraries':libraries,'memory':_read_json(out/(name+'.memory.json'),{})}
     result['runtime_evidence']=evidence
     camera_owners={}
     for stream in cfg['streams']:

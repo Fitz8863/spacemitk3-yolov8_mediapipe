@@ -162,6 +162,8 @@ def load(path):
                 raise ValueError(f'Model missing: {model}')
             model_cfg['model'] = str(model)
     pipeline = cfg['pipeline']
+    if not isinstance(pipeline.get('hugepages',False),bool):
+        raise ValueError('hugepages must be true or false')
     if pipeline['mode'] != 'latest':
         raise ValueError('Only independent latest-frame mode is supported')
     _positive_number(pipeline['target_fps'], 'target_fps')

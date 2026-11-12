@@ -282,6 +282,11 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
             if not binding['verified'] or sorted(binding['observed_cpus'])!=expected_cpus:
                 raise RuntimeError(f'{name} actual EP binding differs from {expected_cpus}')
         bind_cpu()
+        memory_binding={}
+        if cfg.get('pipeline',{}).get('hugepages',False):
+            from .runtime_memory import advise_large_pages
+            memory_binding=advise_large_pages()
+            Path(out,name+'.memory.json').write_text(json.dumps(memory_binding,indent=2)+'\n')
         route=source_name or cfg.get('routes',{}).get(name,'camera')
         label={'mediapi':'MediaPipe','yolov8n':'YOLOv8n','yolov8s':'YOLOv8s'}[model_type]
         title=f"{label} [{route}] | EP{config['ep_affinity'].replace(';',',')}"
@@ -346,7 +351,7 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
 
         inference_thread=threading.Thread(target=infer_latest,name=name+'-infer')
         inference_thread.start()
-        events.put({'kind':'ready','name':name,'model_type':model_type,'source':route,'pid':os.getpid(),'binding':binding,
+        events.put({'kind':'ready','name':name,'model_type':model_type,'source':route,'pid':os.getpid(),'binding':binding,'memory':memory_binding,
                     'pipeline':'inference thread + main-thread latest-result UI'})
         begin=time.monotonic();last_report=begin;last_displayed=-1
         with Path(out,name+'.csv').open('w',newline='',buffering=1) as f:
