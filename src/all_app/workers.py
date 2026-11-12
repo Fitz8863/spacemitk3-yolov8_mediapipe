@@ -2,7 +2,7 @@ import ctypes as C
 import csv,json,os,time,traceback,threading
 from pathlib import Path
 import numpy as np
-from .configuration import ROOT
+from .configuration import ROOT,MODEL_TYPES
 
 
 def bind_cpu():
@@ -32,7 +32,7 @@ def source_kind(stream):
     if kind:
         return kind
     source=str(stream.get('source',''))
-    return 'camera' if source.startswith('/dev/video') or source.isdigit() else 'file'
+    return 'camera' if source.startswith(('/dev/video', '/dev/v4l/')) or source.isdigit() else 'file'
 
 
 def _setup_gpu(lib):
@@ -41,6 +41,18 @@ def _setup_gpu(lib):
     setup_function(lib,'gp_error',C.c_char_p,[])
     setup_function(lib,'gp_device',C.c_char_p,[C.c_void_p])
     setup_function(lib,'gp_close',None,[C.c_void_p])
+
+
+def resize_nv12_preview(cv2,nv12,width,height,preview,scratch):
+    """Resize luma and interleaved UV independently before small BGR conversion."""
+    ph,pw=preview.shape[:2]
+    cv2.resize(nv12[:height,:width],(pw,ph),dst=scratch[:ph],interpolation=cv2.INTER_AREA)
+    # NV12 chroma bytes are U,V pairs. Treating them as one gray row blends
+    # U with V and can turn a saturated scene into incorrect preview colors.
+    source_uv=nv12[height:height+height//2,:width].reshape(height//2,width//2,2)
+    target_uv=scratch[ph:].reshape(ph//2,pw//2,2)
+    cv2.resize(source_uv,(pw//2,ph//2),dst=target_uv,interpolation=cv2.INTER_AREA)
+    cv2.cvtColor(scratch,cv2.COLOR_YUV2BGR_NV12,dst=preview)
 
 
 def capture_source(stream_name,cfg,shared,stop,start,events,out):
@@ -94,7 +106,10 @@ def capture_source(stream_name,cfg,shared,stop,start,events,out):
         if actual_width <= 0 or actual_height <= 0 or actual_width % 2 or actual_height % 2:
             raise RuntimeError(f'{stream_name} has invalid NV12 dimensions {actual_width}x{actual_height}')
         width,height=actual_width,actual_height
-        prepare_tensor=bool(stream.get('prepare_tensor', kind == 'file'))
+        consumer_types={MODEL_TYPES[name] for name in shared.consumers}
+        prepare_tensor=bool(consumer_types & {'yolov8n','yolov8s'})
+        if stream.get('prepare_tensor',False):
+            prepare_tensor=True
         if prepare_tensor:
             gpu=lib.gp_create(640,640)
             if not gpu:
@@ -108,6 +123,13 @@ def capture_source(stream_name,cfg,shared,stop,start,events,out):
             Path(out,'camera.json').write_text(json.dumps(info,indent=2,ensure_ascii=False)+'\n')
         events.put({'kind':'source','source':stream_name,'info':info,'pid':os.getpid()})
         nv12=np.empty((height*3//2,width),np.uint8)
+        need_preview=bool(cfg['display']['enabled'])
+        need_full_bgr='mediapi' in consumer_types
+        # YOLO-only sources do not need a full-resolution BGR copy. Downsample
+        # the NV12 planes first and convert only the small desktop preview.
+        preview_nv12=None
+        if need_preview and not need_full_bgr:
+            preview_nv12=np.empty((shared.ph*3//2,shared.pw),np.uint8)
         scale=C.c_float();px=C.c_int();py=C.c_int();gpu_ms=C.c_double();pts=C.c_double()
         seq=0;last_report=time.monotonic();timeouts=0;next_frame=time.monotonic()
         prepare_fps=float(cfg['pipeline'].get('prepare_fps',actual_fps or 30))
@@ -144,12 +166,21 @@ def capture_source(stream_name,cfg,shared,stop,start,events,out):
                             if lib.gp_run(gpu,nv12.ctypes.data,width,height,tensor.ctypes.data,tensor.size,C.byref(scale),C.byref(px),C.byref(py),C.byref(gpu_ms)):
                                 raise RuntimeError(lib.gp_error().decode(errors='replace'))
                         bgr=slot['arrays']['bgr'];preview=slot['arrays']['preview']
-                        cv2.cvtColor(nv12,cv2.COLOR_YUV2BGR_NV12,dst=bgr)
-                        cv2.resize(bgr,(shared.pw,shared.ph),dst=preview,interpolation=cv2.INTER_LINEAR)
+                        if need_full_bgr:
+                            cv2.cvtColor(nv12,cv2.COLOR_YUV2BGR_NV12,dst=bgr)
+                            if need_preview:
+                                cv2.resize(bgr,(shared.pw,shared.ph),dst=preview,interpolation=cv2.INTER_LINEAR)
+                        elif need_preview:
+                            resize_nv12_preview(cv2,nv12,width,height,preview,preview_nv12)
                         if seq == 0:
-                            cv2.imwrite(str(Path(out,f'{stream_name}.first.png')),bgr)
+                            # Decode one validation image even in headless YOLO
+                            # runs; do not mistake untouched BGR storage for a frame.
+                            validation=bgr if need_full_bgr else (preview if need_preview else cv2.cvtColor(nv12,cv2.COLOR_YUV2BGR_NV12))
+                            cv2.imwrite(str(Path(out,f'{stream_name}.first.png')),validation)
+                            payload={'source':source,'bgr_mean':float(validation.mean()),'bgr_std':float(validation.std()),'nv12_min':int(nv12.min()),'nv12_max':int(nv12.max()),'frame_sequence':seq}
+                            Path(out,f'{stream_name}.payload-check.json').write_text(json.dumps(payload,indent=2)+'\n')
                             if stream_name == 'camera':
-                                Path(out,'payload-check.json').write_text(json.dumps({'bgr_mean':float(bgr.mean()),'bgr_std':float(bgr.std()),'nv12_min':int(nv12.min()),'nv12_max':int(nv12.max()),'frame_sequence':seq},indent=2)+'\n')
+                                Path(out,'payload-check.json').write_text(json.dumps(payload,indent=2)+'\n')
                         shared.commit(slot,captured,pts.value,scale.value,px.value,py.value,gpu_ms.value)
                         published=True
                     except BaseException:
@@ -225,19 +256,22 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
     counts_lock=threading.Lock()
     counts={'inferred_frames':0,'inference_cpu_s':0.,'inference_wall_s':0.,
             'last_inferred_sequence':-1,'cancelled_results':0}
-    error=None;shown=0;frames=0
+    error=None;shown=0;frames=0;window_created=False
     try:
         # EP discovers its own workers before this thread is restricted to X100.
-        lib=load_library('libhand_ort.so' if name=='mediapi' else 'liball_yolo.so')
+        model_type=MODEL_TYPES[name]
+        is_hand=model_type=='mediapi'
+        lib=load_library('libhand_ort.so' if is_hand else 'liball_yolo.so')
         import cv2
         cv2.setNumThreads(1)
         config=cfg[name];display=cfg['display']['enabled']
-        if name=='mediapi':
+        expected_cpus=sorted(int(cpu) for cpu in config['ep_affinity'].split(';'))
+        if is_hand:
             from mediapi_hand.hand_pipeline import HandPipeline,draw_hands
             model=HandPipeline(config['models'],backend='spacemit',threads=config['intra_threads'],affinity=config['ep_affinity'],max_hands=2,detection_confidence=config['detection_confidence'],presence_confidence=config['presence_confidence'],tracking=config['tracking'],recheck_interval=config['recheck_interval'],nms_iou=config['nms_iou'],association_iou=config['association_iou'],cpu_optimization=config['cpu_optimization'],landmark_overlap=config['landmark_overlap'],landmark_batch=config['landmark_batch'])
             binding={k:getattr(model,k).binding for k in ['palm','landmark','landmark_batch'] if getattr(model,k,None) is not None}
-            if not all(row['verified'] and row['observed_cpus']==[11] for row in binding.values()):
-                raise RuntimeError('MediaPipe actual EP binding differs from [11]')
+            if not binding or not all(row['verified'] and sorted(row['observed_cpus'])==expected_cpus for row in binding.values()):
+                raise RuntimeError(f'{name} actual EP binding differs from {expected_cpus}')
         else:
             setup_function(lib,'yolo_create',C.c_void_p,[C.c_char_p,C.c_int,C.c_char_p])
             setup_function(lib,'yolo_run',C.c_int,[C.c_void_p,C.c_void_p,C.c_size_t,C.c_float,C.c_float,C.c_int,C.c_int,C.c_int,C.c_int,C.c_void_p,C.c_size_t])
@@ -245,11 +279,15 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
             handle=lib.yolo_create(config['model'].encode(),config['intra_threads'],config['ep_affinity'].encode())
             if not handle:raise RuntimeError(lib.yolo_error().decode())
             binding=verify_yolo(lib,handle,config)
+            if not binding['verified'] or sorted(binding['observed_cpus'])!=expected_cpus:
+                raise RuntimeError(f'{name} actual EP binding differs from {expected_cpus}')
         bind_cpu()
         route=source_name or cfg.get('routes',{}).get(name,'camera')
-        title={'mediapi':'MediaPipe | EP11','yolov8n':'YOLOv8n | EP8','yolov8s':'YOLOv8s | EP9,10'}[name]
+        label={'mediapi':'MediaPipe','yolov8n':'YOLOv8n','yolov8s':'YOLOv8s'}[model_type]
+        title=f"{label} [{route}] | EP{config['ep_affinity'].replace(';',',')}"
         if display:
             cv2.namedWindow(title,cv2.WINDOW_NORMAL|cv2.WINDOW_GUI_NORMAL)
+            window_created=True
             cv2.resizeWindow(title,shared.pw,shared.ph);cv2.moveWindow(title,*cfg['display']['positions'][name])
 
         def infer_latest():
@@ -257,24 +295,24 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
             last=-1
             try:
                 bind_cpu()
-                boxes=np.empty((300,6),np.float32) if name!='mediapi' else None
+                boxes=np.empty((300,6),np.float32) if not is_hand else None
                 # Counts every completed inference, including replaced results.
                 with Path(out,name+'.inference.csv').open('w',newline='',buffering=1) as f:
                     writer=csv.DictWriter(f,fieldnames=['sequence','captured_at',
                         'inference_started_at','inference_completed_at','infer_ms',
-                        'objects','palm_runs','landmark_runs','skipped_input'])
+                        'objects','palm_runs','landmark_runs','skipped_input','palm_ms','landmark_ms','preprocess_ms','postprocess_ms','ep_wall_ms'])
                     writer.writeheader()
                     while not stop.is_set():
-                        packet=shared.consume(name,last,stop)
+                        packet=shared.consume(name,last,stop,copy_preview=display)
                         if packet is None:break
                         try:
                             meta=packet['meta'];seq=int(meta[0])
                             if seq<=last:raise RuntimeError('Input sequence repeated or went backwards')
                             skipped=max(0,seq-last-1) if last>=0 else 0
                             started=time.monotonic();cpu_started=time.thread_time();extra={}
-                            if name=='mediapi':
+                            if is_hand:
                                 hands,stats=model.process(packet['bgr']);count=len(hands)
-                                extra={'palm_runs':stats['palm_runs'],'landmark_runs':stats['landmark_runs']}
+                                extra={key:stats[key] for key in ['palm_runs','landmark_runs','palm_ms','landmark_ms','preprocess_ms','postprocess_ms','ep_wall_ms']}
                                 detections=None
                             else:
                                 count=lib.yolo_run(handle,packet['tensor'].ctypes.data,packet['tensor'].size,config['conf'],float(meta[3]),int(meta[4]),int(meta[5]),shared.width,shared.height,boxes.ctypes.data,300)
@@ -308,11 +346,11 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
 
         inference_thread=threading.Thread(target=infer_latest,name=name+'-infer')
         inference_thread.start()
-        events.put({'kind':'ready','name':name,'source':route,'pid':os.getpid(),'binding':binding,
+        events.put({'kind':'ready','name':name,'model_type':model_type,'source':route,'pid':os.getpid(),'binding':binding,
                     'pipeline':'inference thread + main-thread latest-result UI'})
         begin=time.monotonic();last_report=begin;last_displayed=-1
         with Path(out,name+'.csv').open('w',newline='',buffering=1) as f:
-            writer=csv.DictWriter(f,fieldnames=['sequence','captured_at','inference_started_at','inference_completed_at','display_submitted_at','completed_at','infer_ms','draw_ms','latency_ms','objects','palm_runs','landmark_runs','skipped_input'])
+            writer=csv.DictWriter(f,fieldnames=['sequence','captured_at','inference_started_at','inference_completed_at','display_submitted_at','completed_at','infer_ms','draw_ms','latency_ms','objects','palm_runs','landmark_runs','skipped_input','palm_ms','landmark_ms','preprocess_ms','postprocess_ms','ep_wall_ms'])
             writer.writeheader()
             while not stop.is_set():
                 result=mailbox.take(timeout=.05)
@@ -327,7 +365,7 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
                 if seq<=last_displayed:raise RuntimeError('Display sequence repeated or went backwards')
                 preview=result['preview'];count=row['objects'];draw_begin=time.monotonic()
                 if display:
-                    if name=='mediapi':draw_hands(preview,result['hands'],shared.pw/shared.width,False)
+                    if is_hand:draw_hands(preview,result['hands'],shared.pw/shared.width,False)
                     else:
                         for box in result['boxes']:
                             x1,y1,x2,y2,score,cls=box;sx=shared.pw/shared.width;sy=shared.ph/shared.height
@@ -347,7 +385,7 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
                     draw_ms=(end-draw_begin)*1000,latency_ms=(end-row['captured_at'])*1000))
                 if end-last_report>=cfg['metrics']['report_interval_s']:
                     with counts_lock:progress=dict(counts)
-                    events.put({'kind':'progress','name':name,'source':route,'frames':frames,
+                    events.put({'kind':'progress','name':name,'model_type':model_type,'source':route,'frames':frames,
                         'displayed':shown,'sequence':seq,'time':end,'fps':frames/(end-begin),
                         'inference_fps':progress['inferred_frames']/(end-begin),
                         'dropped_before_display':mailbox.dropped(),'pid':os.getpid(),**progress})
@@ -362,7 +400,7 @@ def model_worker(name,cfg,shared,stop,events,out,source_name=None):
         if inference_thread is not None:inference_thread.join()
         if model is not None:model.close()
         if handle:lib.yolo_close(handle)
-        if cv2 is not None:cv2.destroyAllWindows()
+        if cv2 is not None and window_created:cv2.destroyAllWindows()
         with counts_lock:final_counts=dict(counts)
         events.put({'kind':'stopped','name':name,'source':source_name,'frames':frames,'displayed':shown,
                     'dropped_before_display':mailbox.dropped(),**final_counts})

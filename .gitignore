@@ -2,3 +2,4 @@ build/
 outputs/
 __pycache__/
 *.pyc
+.shaders/

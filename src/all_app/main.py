@@ -1,6 +1,6 @@
 import argparse,csv,datetime,json,multiprocessing as mp,os,queue,re,signal,time
 from pathlib import Path
-from .configuration import ROOT,load
+from .configuration import ROOT,load,WORKERS,MODEL_TYPES
 from .shared import SharedFrames
 from .workers import capture_source,model_worker
 from .acceptance import ep_activity
@@ -35,9 +35,9 @@ def _read_json(path, default=None):
 
 
 def summary(out,cfg,begin,end,before,after,pids):
-    model_names=['yolov8n','yolov8s','mediapi']
+    model_names=WORKERS
     result={'started_monotonic':begin,'ended_monotonic':end,'seconds':end-begin,
-            'display_enabled':cfg['display']['enabled'],'single_camera':False,
+            'display_enabled':cfg['display']['enabled'],'single_camera':sum(stream['type']=='camera' for stream in cfg['streams'])==1,
             'mode':'independent latest frame','routes':dict(cfg['routes']),'pids':pids,
             'results':{},'streams':{}}
     for name in model_names:
@@ -46,7 +46,7 @@ def summary(out,cfg,begin,end,before,after,pids):
             rows=[r for r in csv.DictReader(f) if r.get(time_key) and begin<=float(r[time_key])<end]
         expected=sorted(int(x) for x in cfg[name]['ep_affinity'].split(';'))
         binding=ep_activity(before[name],after[name],expected)
-        dist={str(i):sum(int(r['objects'])==i for r in rows) for i in range(3)} if name=='mediapi' else None
+        dist={str(i):sum(int(r['objects'])==i for r in rows) for i in range(3)} if MODEL_TYPES[name]=='mediapi' else None
         infer_path=out/(name+'.inference.csv')
         with infer_path.open() as f:
             infer_rows=[r for r in csv.DictReader(f) if r.get('inference_completed_at') and begin<=float(r['inference_completed_at'])<end]
@@ -56,6 +56,7 @@ def summary(out,cfg,begin,end,before,after,pids):
                 raise RuntimeError(f'{name} frame sequence failed')
         result['results'][name]={
             'source':cfg['routes'][name],
+            'model_type':MODEL_TYPES[name],
             'sequence_strictly_increasing':True,
             'inferred_frames':len(infer_rows),
             'inference_fps':len(infer_rows)/(end-begin),
@@ -83,7 +84,8 @@ def summary(out,cfg,begin,end,before,after,pids):
             'status':source_info,
             'capture_csv':str(capture_path)}
     result['capture_fps_by_stream']={name:data['fps'] for name,data in result['streams'].items()}
-    camera_name=next((s['name'] for s in cfg['streams'] if s.get('type')=='camera'),None)
+    camera_name=cfg['routes']['mediapi']
+
     result['camera']=result['streams'].get(camera_name,{}).get('status',{}) if camera_name else {}
     evidence={}
     for name,pid in pids.items():
@@ -101,12 +103,19 @@ def summary(out,cfg,begin,end,before,after,pids):
         libraries=sorted({line.split()[-1] for line in maps.splitlines() if any(x in line for x in ['libspacemit_ep','libonnxruntime','libv4l2_linlon','libspacemit_mpp','libOpenCL','libPVR','libspert'])})
         evidence[name]={'device_fds':fds,'libraries':libraries}
     result['runtime_evidence']=evidence
-    camera_device=stream_config(cfg,camera_name)['source'] if camera_name else None
-    owners=[name for name,row in evidence.items() if camera_device and camera_device in row['device_fds'].values()]
-    result['camera_source_owner_verified']=owners==[f'source:{camera_name}']
-    # Keep the old verifier field as a compatibility alias; the new evidence
-    # distinguishes the camera source from the file/VPU source.
-    result['single_camera_owner_verified']=result['camera_source_owner_verified']
+    camera_owners={}
+    for stream in cfg['streams']:
+        if stream['type'] != 'camera':
+            continue
+        device=str(Path(stream['source']).resolve())
+        owners=sorted(name for name,row in evidence.items()
+                      if any(str(Path(target).resolve())==device for target in row['device_fds'].values()))
+        camera_owners[stream['name']]={'device':device,'owners':owners,
+            'verified':owners==[f"source:{stream['name']}"]}
+    result['camera_owners']=camera_owners
+    result['camera_source_owner_verified']=bool(camera_owners) and all(row['verified'] for row in camera_owners.values())
+    result['single_camera_owner_verified']=len(camera_owners)==1 and result['camera_source_owner_verified']
+    result['payload_checks']={stream['name']:_read_json(out/f"{stream['name']}.payload-check.json",{}) for stream in cfg['streams']}
     payload_path=out/'payload-check.json'
     result['payload_check']=_read_json(payload_path,{})
     result['all_20fps']=all(r['fps']>=cfg['pipeline']['target_fps'] and r['binding_verified'] for r in result['results'].values())
@@ -133,19 +142,19 @@ def main():
     (out/'config.used.json').write_text(json.dumps(cfg,indent=2,ensure_ascii=False)+'\n')
     signal.signal(signal.SIGINT,lambda *a:stop.set());signal.signal(signal.SIGTERM,lambda *a:stop.set())
     workers={}
-    for name in ['yolov8n','yolov8s','mediapi']:
+    for name in WORKERS:
         route=cfg['routes'][name]
         workers[name]=ctx.Process(target=model_worker,args=(name,cfg,shared[route],stop,events,str(out),route),name=name)
     for stream_name in stream_names:
         workers[f'source:{stream_name}']=ctx.Process(target=capture_source,args=(stream_name,cfg,shared[stream_name],stop,start,events,str(out)),name=f'source-{stream_name}')
-    ready={};sources_ready={};last_status={};benchmark_begin=None;before=None;error=None;boot=time.monotonic();last_state_write=0
+    ready={};sources_ready={};last_status={};benchmark_begin=None;before=None;error=None;boot=time.monotonic();last_state_write=0;sources_started=None
     try:
         original_preload=os.environ.get('LD_PRELOAD')
         for name,p in workers.items():
             if name.startswith('source:'):
                 os.environ.pop('LD_PRELOAD',None)
             else:
-                os.environ['LD_PRELOAD']=str(ROOT/'build'/('libhand_ort.so' if name=='mediapi' else 'liball_yolo.so'))
+                os.environ['LD_PRELOAD']=str(ROOT/'build'/('libhand_ort.so' if MODEL_TYPES[name]=='mediapi' else 'liball_yolo.so'))
             p.start()
         if original_preload is None:os.environ.pop('LD_PRELOAD',None)
         else:os.environ['LD_PRELOAD']=original_preload
@@ -158,19 +167,20 @@ def main():
                 print(json.dumps(message,ensure_ascii=False),flush=True)
                 if message['kind']=='ready':
                     ready[message['name']]=message
-                    if len(ready)==3:start.set()
+                    if len(ready)==len(WORKERS):start.set()
                 elif message['kind']=='source':
                     sources_ready[message['source']]=message
+                    if len(sources_ready)==len(stream_names):sources_started=time.monotonic()
                 elif message['kind']=='progress':last_status[message['name']]=message
                 elif message['kind']=='capture':last_status[f"source:{message['source']}"]=message
                 elif message['kind']=='error':error=message;stop.set()
             for name,p in workers.items():
                 if p.exitcode is not None and not stop.is_set():
                     error={'name':name,'error':f'Unexpected exit {p.exitcode}'};stop.set()
-            if time.monotonic()-boot>90 and (len(ready)<3 or len(sources_ready)<len(stream_names)):
+            if time.monotonic()-boot>90 and (len(ready)<len(WORKERS) or len(sources_ready)<len(stream_names)):
                 error={'error':f'Startup exceeded 90 seconds (models={sorted(ready)}, sources={sorted(sources_ready)})'};stop.set()
-            if len(ready)==3 and len(sources_ready)==len(stream_names) and benchmark_begin is None:
-                if time.monotonic()-boot>=cfg['metrics']['warmup_s']:
+            if len(ready)==len(WORKERS) and len(sources_ready)==len(stream_names) and benchmark_begin is None:
+                if sources_started is not None and time.monotonic()-sources_started>=cfg['metrics']['warmup_s']:
                     benchmark_begin=time.monotonic();before={k:snapshot(workers[k].pid) for k in ready};print('BENCHMARK_STARTED',flush=True)
             if benchmark_begin is not None and time.monotonic()-benchmark_begin>=cfg['metrics']['sample_s']:
                 end=time.monotonic();after={k:snapshot(workers[k].pid) for k in ready}
@@ -182,7 +192,7 @@ def main():
             if time.monotonic()-last_state_write>=1:
                 (out/'status.json').write_text(json.dumps({'ready':list(ready),'sources_ready':list(sources_ready),'processes':{k:p.is_alive() for k,p in workers.items()},'progress':last_status,'capture_count':{k:v.capture_count.value for k,v in shared.items()},'prepared_count':{k:v.prepared_count.value for k,v in shared.items()}},indent=2,ensure_ascii=False)+'\n')
                 last_state_write=time.monotonic()
-            if args.duration and len(sources_ready)==len(stream_names) and time.monotonic()-boot>=args.duration:
+            if args.duration and sources_started is not None and time.monotonic()-sources_started>=args.duration:
                 stop.set()
     finally:
         stop.set();start.set()

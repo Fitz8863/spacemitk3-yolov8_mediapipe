@@ -10,12 +10,20 @@ def verify(run,require_two_hands=False,min_two_hand_fraction=.9):
     c=json.loads((run/'config.used.json').read_text());errors=[]
     if not s.get('display_enabled'):errors.append('desktop display was disabled')
     if s.get('seconds',0)<59:errors.append('observation shorter than59seconds')
-    if not s.get('single_camera_owner_verified'):errors.append('single capture owner not verified')
+    if not s.get('camera_source_owner_verified',s.get('single_camera_owner_verified')):errors.append('camera source ownership not verified')
+    if any(not row.get('verified') for row in s.get('camera_owners',{}).values()):errors.append('camera stream owner mismatch')
     if not s.get('all_processes_alive'):errors.append('one or more workers were not alive during observation')
-    if c['mediapi']['max_hands']!=2:errors.append('dualhand disabled')
+    for name in ['mediapi','mediapi_2']:
+        if c.get(name,{}).get('max_hands')!=2:errors.append(name+' dualhand disabled')
     if s.get('payload_check',{}).get('bgr_std',0)<1:errors.append('payload variation not demonstrated')
-    hand_rows=[]
-    for name,cores in [('yolov8n',[8]),('yolov8s',[9,10]),('mediapi',[11])]:
+    for name,payload in s.get('payload_checks',{}).items():
+        if payload.get('bgr_std',0)<1:errors.append(name+' payload variation not demonstrated')
+    hand_rows={}
+    expected={'yolov8n':[8],'yolov8s':[9,10],'mediapi':[11],'yolov8n_2':[12],'yolov8s_2':[13,14],'mediapi_2':[15]}
+    if set(s.get('results',{})) != set(expected):errors.append('six model workers were not recorded')
+    for name,cores in expected.items():
+        if name not in s.get('results',{}):
+            errors.append(name+' missing');continue
         r=s['results'][name]
         if not r['binding_verified'] or r['actual_ep_cpus']!=cores:errors.append(name+' EP mismatch')
         if r.get('unexpected_active_threads'):errors.append(name+' unexpected CPU affinity')
@@ -26,12 +34,14 @@ def verify(run,require_two_hands=False,min_two_hand_fraction=.9):
         window=[row for row in rows if row.get('display_submitted_at') and s['started_monotonic']<=float(row['display_submitted_at'])<s['ended_monotonic']]
         if len(window)!=r['frames']:errors.append(name+' raw displayed frame count disagrees with summary')
         if not window:errors.append(name+' no displayed results in observation window')
-        if name=='mediapi':hand_rows=window
+        if name in ['mediapi','mediapi_2']:hand_rows[name]=window
         print(f"{name}: {r['fps']:.3f} FPS, EP {r['actual_ep_cpus']}")
-    coverage=dual_hand_coverage(hand_rows,min_two_hand_fraction)
-    print(f"Two-hand coverage: {coverage['two_hand_frames']}/{coverage['total_frames']} ({coverage['two_hand_fraction']:.1%})")
-    if require_two_hands and not coverage['passed']:errors.append(f"two-hand coverage below {min_two_hand_fraction:.0%}; live two-hand validation incomplete")
-    scope='live two-hand scene' if require_two_hands else 'observed camera scene only'
+    for name,rows in hand_rows.items():
+        coverage=dual_hand_coverage(rows,min_two_hand_fraction)
+        print(f"{name} two-hand coverage: {coverage['two_hand_frames']}/{coverage['total_frames']} ({coverage['two_hand_fraction']:.1%})")
+        if require_two_hands and not coverage['passed']:
+            errors.append(f"{name} two-hand coverage below {min_two_hand_fraction:.0%}; live validation incomplete")
+    scope='live two-hand scene' if require_two_hands else 'observed two-camera scene only'
     print(f'PASS ({scope})' if not errors else 'FAIL: '+'; '.join(errors))
     return errors
 

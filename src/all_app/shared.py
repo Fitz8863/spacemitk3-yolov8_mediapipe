@@ -1,12 +1,13 @@
 """Bounded latest-frame fan-out with leases protecting zero-copy model inputs."""
 import ctypes
 import numpy as np
+from .configuration import MODEL_TYPES
 
 class SharedFrames:
     def __init__(self,ctx,width,height,preview_width,slots,consumers=None):
         if slots<2:raise ValueError('At least two shared slots are required')
         self.width,self.height,self.slots=width,height,slots
-        self.pw=min(preview_width,width);self.ph=max(2,int(height*self.pw/width))
+        self.pw=max(2,min(preview_width,width)//2*2);self.ph=max(2,int(height*self.pw/width)//2*2)
         self.layout=[('bgr',(height,width,3),np.uint8),('preview',(self.ph,self.pw,3),np.uint8),('tensor',(3,640,640),np.float32)]
         self.offsets={};offset=0
         for key,shape,dtype in self.layout:
@@ -71,7 +72,7 @@ class SharedFrames:
             self.abort(slot)
             raise
 
-    def consume(self,name,last,stop,timeout=.2):
+    def consume(self,name,last,stop,timeout=.2,copy_preview=True):
         event=self.events[name]
         while not stop.is_set():
             with self.lock:
@@ -91,12 +92,13 @@ class SharedFrames:
             packet={'meta':meta,'_lease':(index,seq)}
             try:
                 arrays=self.arrays(index)
-                key='bgr' if name=='mediapi' else 'tensor'
+                key='bgr' if MODEL_TYPES[name]=='mediapi' else 'tensor'
                 borrowed=arrays[key].view()
                 borrowed.setflags(write=False)
                 packet[key]=borrowed
-                # Only the small UI preview is copied. UI never owns a lease.
-                packet['preview']=arrays['preview'].copy()
+                # Each UI owns its copy: n/s may consume the same slot and
+                # must never draw boxes into shared producer/consumer storage.
+                packet['preview']=arrays['preview'].copy() if copy_preview else None
                 return packet
             except BaseException:
                 self.release(packet)
