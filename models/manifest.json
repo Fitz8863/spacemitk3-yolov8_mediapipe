@@ -18,5 +18,13 @@
   "models/hand/hand_landmarks_detector.onnx": {
     "bytes": 5484469,
     "sha256": "4e907034d4ceec079320098bef8c28acd629d1a97754b3edf72d923030f3966c"
+  },
+  "models/yolo/person_n.q.onnx": {
+    "bytes": 3250582,
+    "sha256": "cf70b140a4cca07b59caae012cc08e03a0e174ddf4ebd24e3817ac07435a5add"
+  },
+  "models/yolo/person_s.q.onnx": {
+    "bytes": 11409767,
+    "sha256": "351f27a491d9a64a961a69bb2d3ec4f21fd134ce73fe6d0208cb93032315063c"
   }
 }
