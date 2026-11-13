@@ -49,6 +49,8 @@ void* hm_create(const char* path, int threads, int accelerated, const char* affi
       ep["SPACEMIT_EP_INTRA_THREAD_NUM"] = std::to_string(threads);
       ep["SPACEMIT_EP_INTER_THREAD_NUM"] = "1";
       ep["SPACEMIT_EP_INTRA_THREAD_AFFINITY"] = affinity;
+      if (const char* profile = std::getenv("MEDIAPI_EP_PROFILE"))
+        ep["SPACEMIT_EP_DEBUG_PROFILE"] = profile;
       auto status=Ort::SessionOptionsSpaceMITEnvInit(options, ep);
         if (!status.IsOK()) throw std::runtime_error(status.GetErrorMessage());
     }
@@ -77,6 +79,25 @@ int hm_run(void* handle, float* data, size_t count) {
                             m.outputs.data(),m.outputs.size());
     if (m.accelerated && ep_binding_json().find("\"configured\":true")==std::string::npos)
       throw std::runtime_error("EP core adapter was not loaded; start with ./run.sh");
+    return 0;
+  } catch (const std::exception& e) { error=e.what(); return -1; }
+}
+
+int hm_run_copy(void* handle,float* data,size_t count,
+                float** destinations,const size_t* sizes,size_t outputs) {
+  try {
+    if (!handle || !destinations || !sizes)
+      throw std::runtime_error("Invalid output destinations");
+    auto& m=*static_cast<Model*>(handle);
+    if (outputs!=m.outputs.size()) throw std::runtime_error("Output count mismatch");
+    for (size_t i=0;i<outputs;++i)
+      if (!destinations[i]) throw std::runtime_error("Null output destination");
+    if (hm_run(handle,data,count)) return -1;
+    for (size_t i=0;i<outputs;++i) {
+      const auto actual=m.values[i].GetTensorTypeAndShapeInfo().GetElementCount();
+      if (actual!=sizes[i]) throw std::runtime_error("Output size mismatch");
+      std::memcpy(destinations[i],m.values[i].GetTensorData<float>(),actual*sizeof(float));
+    }
     return 0;
   } catch (const std::exception& e) { error=e.what(); return -1; }
 }

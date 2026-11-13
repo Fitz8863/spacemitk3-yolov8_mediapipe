@@ -1,3 +1,5 @@
+完整C++入口：`./run_cpp.sh --config config.json`；构建：`./build_cpp.sh`。运行说明见[CPP_RUNTIME.md](CPP_RUNTIME.md)，实测及限制见[CPP_VALIDATION.md](CPP_VALIDATION.md)。Python入口仍保留为回退。
+
 # K3 双摄像头、六模型并发
 
 板端桌面启动：
