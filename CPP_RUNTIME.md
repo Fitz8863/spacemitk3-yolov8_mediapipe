@@ -11,11 +11,13 @@ cd /home/spacemit/projects/kehu_11.9-cpp
 ./run_cpp.sh --config config.json
 ```
 
-通过开发机 SSH 运行并在板端显示：
+通过开发机 SSH 运行并在板端显示（先在板端登录 `spacemit` 桌面）：
 
 ```bash
-ssh spacemit-k3 'cd /home/spacemit/projects/kehu_11.9-cpp && DISPLAY=:0 XAUTHORITY=/home/spacemit/.Xauthority XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 ./run_cpp.sh --config config.json'
+ssh -t spacemit-k3 'cd /home/spacemit/projects/kehu_11.9-cpp && ./run_cpp.sh --config config.json'
 ```
+
+已经 SSH 登录时，直接运行与板端终端相同的两条命令即可。`run_cpp.sh` 会验证现有显示环境，必要时从同一用户的 Xwayland/Xorg 进程读取显示号和授权文件，选择 X11 后端以保留六窗口位置；不用手工固定 `DISPLAY=:0`。板端仍停在登录界面时会提前提示，显示模式在启动 worker 前退出。脚本不修改桌面登录设置或 X11 访问控制；`--no-display` 不依赖桌面，运行仍不需要 Python。
 
 限时测试和无界面模式：
 
