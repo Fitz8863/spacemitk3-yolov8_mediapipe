@@ -8,8 +8,8 @@ MediaPipe uses the existing FP16 ONNX graphs, FP32 I/O and native OpenCV crop. C
 
 Build with `./build_cpp.sh` from the project root. `run_cpp.sh` never invokes Python. Python differential and lifecycle scripts in tests are development tools only. The original `run.sh` remains a separate fallback.
 
-C++ entry options: `--config`, `--duration`, `--no-display`. Internal `--role`, `--run`, `--pool1`, `--pool2` options are supervisor/worker protocol, not standalone user interfaces.
+C++ entry options: `--config`, `--duration`, `--no-display`. Internal `--role`, `--control`, `--pool1`, `--pool2` options are supervisor/worker protocol, not standalone user interfaces.
 
-Outputs preserve the prior CSV/JSON field names. Inference and display rates count separate completed results in a common 60-second window after ten seconds of warmup. Waiting and EP execution intervals overlap; avoid summing them as independent work. A passing no-hand observation is not a passing live dual-hand observation.
+Normal execution creates no output directory, CSV, JSON report, screenshots or periodic benchmark output. A tiny POSIX shared-memory control object replaces the old ready/start/stop files. The six windows retain actual inference/display counters for their FPS overlay; all displayed frames still come from completed model results. Per-stage timing is disabled in the live MediaPipe path. Explicitly invoked developer probes can still produce diagnostic artifacts; the Python fallback and historical audit tools are separate entry points.
 
 Vendored nlohmann/json 3.11.3 is used under its MIT license in `third_party/nlohmann/`. All OpenCV/GStreamer/OpenCL/ORT/EP/SpeRT libraries remain dynamically linked on K3.

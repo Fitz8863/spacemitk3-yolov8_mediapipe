@@ -1,29 +1,38 @@
 """Development lifecycle/acceptance checks; the C++ runtime never imports this."""
 import ctypes as C
-import json,os,signal,subprocess,time
+import json,os,signal,struct,subprocess,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2];OUT=ROOT/'outputs/acceptance'
-env=os.environ.copy();env.update(DISPLAY=':0',XAUTHORITY='/home/spacemit/.Xauthority',XDG_RUNTIME_DIR='/run/user/1000',WAYLAND_DISPLAY='wayland-0')
-def wait_run(log,timeout=90):
+env=os.environ.copy();env.update(QT_QPA_PLATFORM='xcb',DISPLAY=':0',XAUTHORITY='/home/spacemit/.Xauthority',XDG_RUNTIME_DIR='/run/user/1000',WAYLAND_DISPLAY='wayland-0')
+def wait_run(p,timeout=90):
  end=time.monotonic()+timeout
  while time.monotonic()<end:
-  if log.exists():
-   lines=log.read_text(errors='replace').splitlines();paths=[l[7:] for l in lines if l.startswith('OUTPUT ')]
-   if paths:return Path(paths[0])
+  if p.poll() is not None:raise RuntimeError('process exited before workers ready: '+str(p.returncode))
+  try:children=(Path('/proc')/str(p.pid)/'task'/str(p.pid)/'children').read_text().split()
+  except FileNotFoundError:children=[]
+  roles={}
+  for child in children:
+   try:args=(Path('/proc')/child/'cmdline').read_bytes().decode().split('\0')
+   except FileNotFoundError:continue
+   if '--role' in args:roles[args[args.index('--role')+1]]=int(child)
+  if len(roles)==8:return {'parent_pid':p.pid,'pids':roles}
   time.sleep(.05)
- raise RuntimeError('no output directory')
+ raise RuntimeError('workers not ready')
 def wait_sources(run,p,timeout=90):
  end=time.monotonic()+timeout
+ control=Path('/dev/shm')/('cpp_all_'+str(p.pid)+'_control')
  while time.monotonic()<end:
   if p.poll() is not None:raise RuntimeError('process exited before cameras ready: '+str(p.returncode))
-  if all((run/('ready-source-'+s+'.json')).exists() for s in ['camera','camera2']):return
+  try:
+   magic,models,sources,stop=struct.unpack('=4I',control.read_bytes())
+   if magic==0x43504331 and models==0x3f and sources==3 and not stop:return
+  except FileNotFoundError:pass
   time.sleep(.05)
  raise RuntimeError('cameras not ready')
 def clean(run):
- exit=json.loads((run/'exit.json').read_text());assert not exit['stuck_workers'],exit
- pids=json.loads((run/'run.json').read_text())['pids'];assert all(not Path('/proc/'+str(p)).exists() for p in pids.values()),pids
- leftovers=list(Path('/dev/shm').glob('cpp_all_'+str(json.loads((run/'run.json').read_text())['parent_pid'])+'_*'));assert not leftovers,leftovers
- return exit
+ pids=run['pids'];assert all(not Path('/proc/'+str(p)).exists() for p in pids.values()),pids
+ leftovers=list(Path('/dev/shm').glob('cpp_all_'+str(run['parent_pid'])+'_*'));assert not leftovers,leftovers
+ return {'resources_released':True}
 
 def window_event(kind):
  lib=C.CDLL('libX11.so.6');lib.XOpenDisplay.restype=C.c_void_p;lib.XOpenDisplay.argtypes=[C.c_char_p];display=lib.XOpenDisplay(b':0');assert display
@@ -57,20 +66,20 @@ def window_event(kind):
  lib.XFlush(display)
 
 def main():
+ OUT.mkdir(parents=True,exist_ok=True)
  reports=[]
  for mode in ['sigint','worker_failure','close','q','esc']:
   log=OUT/('lifecycle-'+mode+'.log')
   with log.open('w') as f:
    p=subprocess.Popen(['./run_cpp.sh'],cwd=ROOT,env=env,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
    try:
-    run=wait_run(log);wait_sources(run,p);time.sleep(1)
+    run=wait_run(p);wait_sources(run,p);time.sleep(1)
     if mode=='sigint':p.send_signal(signal.SIGINT)
-    elif mode=='worker_failure':pid=json.loads((run/'run.json').read_text())['pids']['mediapi'];os.kill(pid,signal.SIGKILL)
+    elif mode=='worker_failure':pid=run['pids']['mediapi'];os.kill(pid,signal.SIGKILL)
     else:window_event(mode)
     code=p.wait(timeout=25);exit=clean(run)
     assert code==(1 if mode=='worker_failure' else 0),(mode,code,exit)
-    if mode!='worker_failure':assert all(x==0 for x in exit['exitcodes'].values()),exit
-    reports.append({'mode':mode,'returncode':code,'run':str(run),'exit':exit});print('PASS',mode,code,flush=True)
+    reports.append({'mode':mode,'returncode':code,'run':run,'exit':exit});print('PASS',mode,code,flush=True)
    finally:
     if p.poll() is None:p.send_signal(signal.SIGTERM);p.wait(timeout=25)
  (OUT/'lifecycle-results.json').write_text(json.dumps(reports,indent=2)+'\n')

@@ -51,16 +51,21 @@ JSON 解析库 nlohmann/json 3.11.3 已内置，MIT 许可证随附。部署需�
 
 MediaPipe 保留原 FP16 权重/激活、FP32 输入输出、双手 batch2、tracking 和 recheck_interval=3。摄像头/VPU/OpenCL/YOLO 算法复用原 C++ 实现。采集线程在共享槽里准备 NV12、BGR、preview 和 YOLO tensor；消费者持有租约期间不会覆盖输入。每路模型独立消费最新帧；显示结果必须对应其实际推理帧。
 
-实际 EP 工作线程在启动与每个正式统计窗口都会读取 CPU 时间核验；核申请失败或回退到错误核时停止启动，不把配置字符串当验证结果。VPU 的 DRI=0 兼容、启动丢弃前七个样本及标志坏帧过滤保留。
+实际 EP 工作线程在启动时读取 CPU 时间核验；核申请失败或回退到错误核时停止启动，不把配置字符串当验证结果。VPU 的 DRI=0 兼容、启动丢弃前七个样本及标志坏帧过滤保留。
 
-## 统计与测试
+## 运行时开销与开发测试
 
-输出保存在 `outputs/<日期时间>-cpp-<PID>/`。预热10秒后，每60秒写一次 `summary.json` 和 `summary-history.jsonl`。推理/显示使用分开的逐帧CSV和共同时间窗口；包括相机状态、首帧、图像统计、摄像头所有权、实际EP核、动态库、退出码和阶段耗时。
+正常运行只采集、推理和显示：不创建输出目录，不写CSV、JSON报告、首帧截图或周期性能日志，也不再扫描历史记录。窗口中的D/I FPS仍按真实显示/推理结果计数，在内存中更新；每个显示画面都对应本模型已经处理的帧。
+
+启动屏障和全局退出标志使用POSIX共享内存，停止时自动释放。Ctrl+C、Q、Esc和关闭任意窗口继续停止全部worker。启动时仍验证实际EP核，普通运行不采集MediaPipe细分阶段耗时。旧配置中的`metrics`段不再由C++入口使用，可省略。必要异常输出到终端，第三方库可能输出启动信息，不另存日志。
+
+开发检查（不会由运行入口自动执行）：
 
 ```bash
 ctest --test-dir cpp_app/build --output-on-failure
-python3 verify_cpp.py outputs/本次目录
 ```
+
+`verify_cpp.py`仅用于审核历史版本留下的CSV/JSON；当前入口不生成这些文件。开发用`hand_probe`/`fixed_probe`等工具仍可在显式调用时输出自己的对照数据，不属于六窗口运行路径。
 
 完整数值对照（开发用）：
 
@@ -71,9 +76,9 @@ LD_LIBRARY_PATH=/usr/lib LD_PRELOAD=/home/spacemit/projects/kehu_11.9/All/build/
 python3 cpp_app/tests/golden_compare.py
 ```
 
-对照用的真人双手图位于本机 `testdata/`，未提交到 Git；这是性能/数值夹具，不是部署依赖。独立固定负载 C++ 工具 `cpp_app/build/fixed_probe` 同时运行四个21FPS节奏的YOLO和两条完整MediaPipe流水线，输出scope明确不包含采集、GPU和显示。`cpp_app/tests/lifecycle.py`只用于程序未运行时的Q/Esc/窗口关闭、SIGINT和worker失败检查。
+对照用的真人双手图位于本机 `testdata/`，未提交到 Git；这是性能/数值夹具，不是部署依赖。独立固定负载 C++ 工具 `cpp_app/build/fixed_probe` 同时运行四个21FPS节奏的YOLO和两条完整MediaPipe流水线，输出scope明确不包含采集、GPU和显示。`cpp_app/tests/lifecycle.py`只用于程序未运行时的Q/Esc/窗口关闭、SIGINT和worker失败检查，通过共享内存和/proc观察生命周期。
 
-原生输入 tensor 按 float32 逐位核对；跟踪坐标在必要位置显式保留 float32 舍入边界，避免很小的ROI差异在后续插值/模型运行中放大。最新结果以 `CPP_VALIDATION.md` 为准；未检出手的现场FPS不代表双手现场验收。
+原生输入 tensor 按 float32 逐位核对；跟踪坐标在必要位置显式保留 float32 舍入边界，避免很小的ROI差异在后续插值/模型运行中放大。历史迁移验证见 `CPP_VALIDATION.md`；当前纯运行入口需在重启后另行观察性能。未检出手的现场FPS不代表双手现场验收。
 
 ## 回退
 

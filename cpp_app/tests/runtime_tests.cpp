@@ -75,9 +75,13 @@ int main() {
         auto cfg = load_config(original);
         require(cfg.workers.at("yolov8s").affinity == "9;10", "fixed core groups");
         auto bad = cfg.used;
-        bad["yolov8s"]["ep_affinity"] = "11;15";
+        bad.erase("metrics");
         auto config_test = std::filesystem::temp_directory_path() /
                            ("cpp-config-test-" + std::to_string(getpid()) + ".json");
+        write_json(config_test, bad);
+        require(load_config(config_test).prepare_fps == cfg.prepare_fps,
+                "runtime does not require metrics or an output directory");
+        bad["yolov8s"]["ep_affinity"] = "11;15";
         write_json(config_test, bad);
         bool rejected = false;
         try {

@@ -39,7 +39,7 @@ class HandPipeline {
   public:
     HandPipeline(const std::filesystem::path &root, const WorkerConfig &);
     ~HandPipeline();
-    std::vector<HandResult> process(const cv::Mat &, HandStats &);
+    std::vector<HandResult> process(const cv::Mat &, HandStats &, bool collect_timing = true);
     Json binding() const;
     void warmup();
     // Diagnostic observer runs synchronously before each EP call; normal runs leave it empty.

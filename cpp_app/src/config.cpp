@@ -42,11 +42,6 @@ AppConfig load_config(const std::filesystem::path &path) {
     c.prepare_fps = positive(p, "prepare_fps", 21);
     c.target_fps = positive(p, "target_fps", 20);
     c.hugepages = p.value("hugepages", true);
-    const auto &metrics = j.at("metrics");
-    c.warmup_s = positive(metrics, "warmup_s", 10);
-    c.sample_s = positive(metrics, "sample_s", 60);
-    std::filesystem::path out = metrics.value("output_dir", std::string("outputs"));
-    c.output_dir = out.is_absolute() ? out : c.root / out;
     std::set<std::string> names, devices;
     for (auto &s : j.at("streams")) {
         StreamConfig v;

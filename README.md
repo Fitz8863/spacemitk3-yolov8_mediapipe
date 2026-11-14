@@ -1,5 +1,8 @@
 完整C++入口：`./run_cpp.sh --config config.json`；构建：`./build_cpp.sh`。运行说明见[CPP_RUNTIME.md](CPP_RUNTIME.md)，实测及限制见[CPP_VALIDATION.md](CPP_VALIDATION.md)。Python入口仍保留为回退。
 
+C++入口现为纯采集/推理/显示：不生成CSV、JSON报告、截图或周期日志；FPS仅在窗口中显示。原`metrics`配置仅供历史入口/工具使用。
+
+
 # K3 双摄像头、六模型并发
 
 板端桌面启动：

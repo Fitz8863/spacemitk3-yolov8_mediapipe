@@ -5,3 +5,4 @@ __pycache__/
 .shaders/
 
 /testdata/
+/cpp_app/build-pure/

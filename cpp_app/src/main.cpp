@@ -4,16 +4,15 @@
 #include "frame_pool.hpp"
 #include "hand_pipeline.hpp"
 #include "inspection.hpp"
+#include "runtime_control.hpp"
 #include <opencv2/highgui.hpp>
-#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <cmath>
-#include <ctime>
 #include <csignal>
 #include <condition_variable>
-#include <iomanip>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -27,17 +26,19 @@ static std::atomic<bool> interrupted{false};
 static_assert(std::atomic<bool>::is_always_lock_free);
 static void signal_handler(int) { interrupted.store(true, std::memory_order_relaxed); }
 struct Options {
-    std::filesystem::path config = "config.json", run;
-    std::string role, pool1, pool2;
+    std::filesystem::path config = "config.json";
+    std::string role, control, pool1, pool2;
     double duration = 0;
     bool no_display = false;
 };
-static bool stopped(const std::filesystem::path &run) {
-    return interrupted.load(std::memory_order_relaxed) || std::filesystem::exists(run / "request-stop.json");
+static bool stopped(const RuntimeControl &control) {
+    return interrupted.load(std::memory_order_relaxed) || control.stopped();
 }
-static void request_stop(const std::filesystem::path &run, const std::string &reason) {
-    write_json(run / "request-stop.json", {{"reason", reason}});
-    interrupted.store(true);
+static unsigned model_index(const std::string &name) {
+    for (unsigned i = 0; i < worker_names.size(); ++i)
+        if (worker_names[i] == name)
+            return i;
+    throw std::runtime_error("unknown model worker " + name);
 }
 static const StreamConfig &stream_for(const AppConfig &c, const std::string &name) {
     for (const auto &s : c.streams)
@@ -48,17 +49,9 @@ static const StreamConfig &stream_for(const AppConfig &c, const std::string &nam
 static std::string pool_name(const AppConfig &c, const Options &o, const std::string &stream) {
     return stream == c.streams[0].name ? o.pool1 : o.pool2;
 }
-static void wait_for_start(const Options &o) {
-    while (!stopped(o.run) && !std::filesystem::exists(o.run / "start.json"))
+static void wait_for_start(const RuntimeControl &control) {
+    while (!stopped(control) && !control.models_ready())
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-}
-static std::string unique_run() {
-    auto t = std::time(nullptr);
-    std::tm tm{};
-    localtime_r(&t, &tm);
-    std::ostringstream s;
-    s << std::put_time(&tm, "%Y%m%d-%H%M%S") << "-cpp-" << getpid();
-    return s.str();
 }
 static std::unique_ptr<FramePool> open_pool(const AppConfig &c, const Options &o, const std::string &stream,
                                             bool owner) {
@@ -66,30 +59,8 @@ static std::unique_ptr<FramePool> open_pool(const AppConfig &c, const Options &o
     return std::make_unique<FramePool>(pool_name(c, o, stream), s.width, s.height, c.preview_width,
                                        c.shared_slots, owner);
 }
-static void configure_csv(std::ofstream &file) {
-    file << std::setprecision(17);
-    file.exceptions(std::ios::badbit | std::ios::failbit);
-}
-static const std::vector<std::string> stage_fields = {"palm_ms",
-                                                      "landmark_ms",
-                                                      "palm_runs",
-                                                      "landmark_runs",
-                                                      "preprocess_ms",
-                                                      "postprocess_ms",
-                                                      "ep_wall_ms",
-                                                      "pipeline_ms",
-                                                      "landmark_prepare_ms",
-                                                      "landmark_prepare_cpu_ms",
-                                                      "landmark_prepare_wait_ms",
-                                                      "landmark_ep_ms",
-                                                      "ep_caller_cpu_ms",
-                                                      "ep_queue_wait_ms",
-                                                      "ep_result_wait_ms",
-                                                      "ep_handoff_ms",
-                                                      "cpu_ep_overlap_ms",
-                                                      "input_acquire_ms",
-                                                      "inference_cpu_ms"};
-static void source_worker(const AppConfig &c, const Options &o, const std::string &name) {
+static void source_worker(const AppConfig &c, const Options &o, RuntimeControl &control,
+                          const std::string &name) {
     bind_x100();
     auto &s = stream_for(c, name);
     auto pool = open_pool(c, o, name, false);
@@ -105,8 +76,8 @@ static void source_worker(const AppConfig &c, const Options &o, const std::strin
                 a.close(camera);
         }
     } handles{api};
-    wait_for_start(o);
-    if (stopped(o.run))
+    wait_for_start(control);
+    if (stopped(control))
         return;
     handles.camera = api.open(s.source.c_str(), s.width, s.height, s.fps, s.decoder.c_str());
     if (!handles.camera)
@@ -114,24 +85,12 @@ static void source_worker(const AppConfig &c, const Options &o, const std::strin
     handles.gpu = api.gpu_create(640, 640);
     if (!handles.gpu)
         throw std::runtime_error(api.gpu_error());
-    Json status = Json::parse(api.status(handles.camera));
-    status["source"] = s.source;
-    status["kind"] = "camera";
-    status["stream"] = name;
-    status["gpu"] = api.gpu_device(handles.gpu);
-    write_json(o.run / (name + ".source.json"), status);
-    if (name == c.streams[0].name)
-        write_json(o.run / "camera.json", status);
-    write_json(o.run / ("ready-source-" + name + ".json"), {{"pid", getpid()}, {"ready_at", seconds()}});
-    std::ofstream capture(o.run / (name + ".capture.csv"));
-    configure_csv(capture);
-    capture << "sequence,captured_at,source_pts_ms,gpu_ms,prepare_ms,published\n";
+    control.source_ready(name == c.streams[0].name ? 0 : 1);
     std::vector<uint8_t> nv12(size_t(s.width) * s.height * 3 / 2);
     auto next = Clock::now();
     int timeouts = 0;
     int64_t sequence = 0;
-    uint64_t published = 0;
-    while (!stopped(o.run)) {
+    while (!stopped(control)) {
         std::this_thread::sleep_until(next);
         next = std::max(next + std::chrono::duration_cast<Clock::duration>(
                                    std::chrono::duration<double>(1 / c.prepare_fps)),
@@ -165,44 +124,21 @@ static void source_worker(const AppConfig &c, const Options &o, const std::strin
             cv::cvtColor(raw, bgr, cv::COLOR_YUV2BGR_NV12);
             if (c.display)
                 cv::resize(bgr, preview, preview.size(), 0, 0, cv::INTER_LINEAR);
-            if (published == 0) {
-                if (!cv::imwrite((o.run / (name + ".first.png")).string(), bgr))
-                    throw std::runtime_error("cannot save first camera frame");
-                cv::Scalar mean, sd;
-                cv::meanStdDev(bgr.reshape(1), mean, sd);
-                double low = 0, high = 0;
-                cv::minMaxLoc(raw, &low, &high);
-                Json payload = {{"source", s.source}, {"bgr_mean", mean[0]}, {"bgr_std", sd[0]},
-                                {"nv12_min", low},    {"nv12_max", high},    {"frame_sequence", sequence}};
-                write_json(o.run / (name + ".payload-check.json"), payload);
-                if (name == c.streams[0].name)
-                    write_json(o.run / "payload-check.json", payload);
-            }
             FramePool::Meta meta{sequence, captured, pts, scale, gpu_ms, px, py};
             writer.commit(meta);
-            ++published;
         }
-        capture << sequence << ',' << captured << ',' << pts << ',' << gpu_ms << ','
-                << (seconds() - captured) * 1000 << ',' << int(accepted) << '\n';
-        capture.flush();
         ++sequence;
     }
-    status = Json::parse(api.status(handles.camera));
-    status["source"] = s.source;
-    status["captured"] = sequence;
-    status["published"] = published;
-    write_json(o.run / (name + ".source.final.json"), status);
 }
 struct Result {
     int64_t sequence = -1;
-    double captured = 0, started = 0, inferred = 0;
     int objects = 0;
-    Json stages;
     cv::Mat preview;
     std::vector<HandResult> hands;
     std::vector<std::array<float, 6>> boxes;
 };
-static void model_worker(const AppConfig &c, const Options &o, const std::string &name) {
+static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &control,
+                         const std::string &name) {
     auto &cfg = c.workers.at(name);
     auto &s = stream_for(c, c.routes.at(name));
     auto pool = open_pool(c, o, s.name, false);
@@ -248,8 +184,8 @@ static void model_worker(const AppConfig &c, const Options &o, const std::string
     auto verified = ep_activity(before, thread_snapshot(getpid()), worker_cores.at(name));
     if (!verified["binding_verified"].get<bool>())
         throw std::runtime_error("actual EP CPU verification failed: " + verified.dump());
-    Json memory = c.hugepages ? advise_large_pages() : Json::object();
-    write_json(o.run / (name + ".memory.json"), memory);
+    if (c.hugepages)
+        (void)advise_large_pages();
     std::string title = (cfg.hand()                    ? "MediaPipe"
                          : name.starts_with("yolov8n") ? "YOLOv8n"
                                                        : "YOLOv8s") +
@@ -260,49 +196,36 @@ static void model_worker(const AppConfig &c, const Options &o, const std::string
         auto [x, y] = c.positions.at(name);
         cv::moveWindow(title, x, y);
     }
-    write_json(o.run / ("ready-" + name + ".json"),
-               {{"pid", getpid()}, {"binding", verified}, {"ready_at", seconds()}});
+    control.model_ready(model_index(name));
     std::mutex mutex;
     std::condition_variable changed;
     std::shared_ptr<Result> pending;
     std::exception_ptr error;
     std::atomic<bool> cancel{false}, finished{false};
     std::atomic<uint64_t> inferred{0};
-    uint64_t displayed = 0, replaced = 0;
+    uint64_t displayed = 0;
     auto infer = [&] {
         try {
             bind_x100();
-            std::ofstream file(o.run / (name + ".inference.csv"));
-            configure_csv(file);
-            file << "sequence,captured_at,inference_started_at,inference_completed_at,infer_ms,objects,"
-                    "skipped_input";
-            for (const auto &k : stage_fields)
-                file << ',' << k;
-            file << '\n';
             int64_t last = -1;
-            wait_for_start(o);
-            while (!cancel.load() && !stopped(o.run)) {
+            wait_for_start(control);
+            while (!cancel.load() && !stopped(control)) {
                 FramePool::Lease lease;
-                double acquire = seconds();
                 if (!pool->acquire(last, lease, 50))
                     continue;
                 auto result = std::make_shared<Result>();
                 result->sequence = lease.meta.sequence;
-                result->captured = lease.meta.captured;
                 if (result->sequence <= last)
                     throw std::runtime_error("input frame repeated");
                 if (c.display)
                     result->preview = cv::Mat(pool->preview_height(), pool->preview_width(), CV_8UC3,
                                               const_cast<uint8_t *>(lease.preview))
                                           .clone();
-                result->started = seconds();
-                double cpu = thread_seconds();
                 if (hand) {
                     HandStats stats;
                     cv::Mat bgr(s.height, s.width, CV_8UC3, const_cast<uint8_t *>(lease.bgr));
-                    result->hands = hand->process(bgr, stats);
+                    result->hands = hand->process(bgr, stats, false);
                     result->objects = result->hands.size();
-                    result->stages = stats.json();
                 } else {
                     int n = yolo_api->run(yolo, lease.tensor, 3 * 640 * 640, cfg.conf, lease.meta.scale,
                                           lease.meta.pad_x, lease.meta.pad_y, s.width, s.height, boxes.data(),
@@ -314,23 +237,10 @@ static void model_worker(const AppConfig &c, const Options &o, const std::string
                     std::memcpy(result->boxes.data(), boxes.data(), n * 6 * sizeof(float));
                 }
                 lease.release();
-                result->inferred = seconds();
-                result->stages["input_acquire_ms"] = (result->started - acquire) * 1000;
-                result->stages["inference_cpu_ms"] = (thread_seconds() - cpu) * 1000;
-                int64_t skipped = last >= 0 ? result->sequence - last - 1 : 0;
                 last = result->sequence;
-                file << last << ',' << result->captured << ',' << result->started << ',' << result->inferred
-                     << ',' << (result->inferred - result->started) * 1000 << ',' << result->objects << ','
-                     << skipped;
-                for (const auto &k : stage_fields)
-                    file << ',' << result->stages.value(k, 0.);
-                file << '\n';
-                file.flush();
                 ++inferred;
                 {
                     std::lock_guard lock(mutex);
-                    if (pending)
-                        ++replaced;
                     pending = std::move(result);
                 }
                 changed.notify_one();
@@ -347,15 +257,7 @@ static void model_worker(const AppConfig &c, const Options &o, const std::string
     double begin = seconds();
     int64_t last = -1;
     try {
-        std::ofstream file(o.run / (name + ".csv"));
-        configure_csv(file);
-        file << "sequence,captured_at,inference_started_at,inference_completed_at,display_submitted_at,"
-                "completed_at,infer_ms,draw_ms,latency_ms,objects";
-        for (const auto &k : stage_fields)
-            file << ',' << k;
-        file << '\n';
-        double last_status = 0;
-        while (!cancel.load() && !stopped(o.run)) {
+        while (!cancel.load() && !stopped(control)) {
             std::shared_ptr<Result> result;
             {
                 std::unique_lock lock(mutex);
@@ -363,7 +265,6 @@ static void model_worker(const AppConfig &c, const Options &o, const std::string
                                  [&] { return pending || finished.load(); });
                 result = std::move(pending);
             }
-            double draw = seconds(), submitted = 0;
             if (result) {
                 if (result->sequence <= last)
                     throw std::runtime_error("display frame repeated");
@@ -393,38 +294,18 @@ static void model_worker(const AppConfig &c, const Options &o, const std::string
                                                   result->objects),
                                 {8, 22}, cv::FONT_HERSHEY_SIMPLEX, .48, {255, 255, 255}, 1, cv::LINE_AA);
                     cv::imshow(title, preview);
-                    submitted = seconds();
                     ++displayed;
                 }
-                double done = seconds();
-                file << result->sequence << ',' << result->captured << ',' << result->started << ','
-                     << result->inferred << ',';
-                if (c.display)
-                    file << submitted;
-                file << ',' << done << ',' << (result->inferred - result->started) * 1000 << ','
-                     << (done - draw) * 1000 << ',' << (done - result->captured) * 1000 << ','
-                     << result->objects;
-                for (const auto &k : stage_fields)
-                    file << ',' << result->stages.value(k, 0.);
-                file << '\n';
-                file.flush();
             }
             if (c.display) {
                 int key = cv::waitKey(1) & 255;
                 if (key == 'q' || key == 27 || cv::getWindowProperty(title, cv::WND_PROP_VISIBLE) < 1) {
-                    request_stop(o.run, "window stop: " + name);
+                    control.request_stop();
                     break;
                 }
             }
             if (finished.load() && !result)
                 break;
-            if (seconds() - last_status >= 2) {
-                write_json(o.run / (name + ".progress.json"), {{"inferred_frames", inferred.load()},
-                                                               {"displayed_frames", displayed},
-                                                               {"last_sequence", last},
-                                                               {"time", seconds()}});
-                last_status = seconds();
-            }
         }
     } catch (...) {
         cancel.store(true);
@@ -439,162 +320,6 @@ static void model_worker(const AppConfig &c, const Options &o, const std::string
         cv::destroyWindow(title);
     if (error)
         std::rethrow_exception(error);
-    write_json(o.run / (name + ".final.json"), {{"frames", inferred.load()},
-                                                {"displayed_frames", displayed},
-                                                {"dropped_before_display", replaced},
-                                                {"binding", verified}});
-}
-static std::vector<Json> csv_rows(const std::filesystem::path &path) {
-    std::ifstream f(path);
-    std::string header;
-    std::getline(f, header);
-    std::vector<std::string> keys;
-    std::stringstream h(header);
-    std::string part;
-    while (std::getline(h, part, ','))
-        keys.push_back(part);
-    std::vector<Json> rows;
-    std::string line;
-    while (std::getline(f, line)) {
-        std::stringstream s(line);
-        Json row = Json::object();
-        size_t i = 0;
-        bool invalid = false;
-        while (std::getline(s, part, ',')) {
-            if (i >= keys.size()) {
-                invalid = true;
-                break;
-            }
-            try {
-                row[keys[i]] = part.empty() ? Json(nullptr) : Json(std::stod(part));
-            } catch (...) {
-                invalid = true;
-                break;
-            }
-            ++i;
-        }
-        if (!invalid && i == keys.size())
-            rows.push_back(std::move(row));
-    }
-    return rows;
-}
-static Json summarize(const AppConfig &c, const Options &o, const std::map<std::string, pid_t> &pids,
-                      double begin, double end, const Json &before, const Json &after) {
-    Json summary = {{"started_monotonic", begin}, {"ended_monotonic", end},
-                    {"seconds", end - begin},     {"display_enabled", c.display},
-                    {"single_camera", false},     {"mode", "independent latest frame"},
-                    {"routes", c.routes},         {"pids", pids},
-                    {"results", Json::object()},  {"runtime_evidence", Json::object()},
-                    {"all_processes_alive", true}};
-    bool all = true;
-    for (const auto &name : worker_names) {
-        auto rows = csv_rows(o.run / (name + ".csv")),
-             inferences = csv_rows(o.run / (name + ".inference.csv"));
-        std::vector<Json> displayed, inferred;
-        std::string time = c.display ? "display_submitted_at" : "completed_at";
-        double total_infer = 0, total_draw = 0, total_latency = 0;
-        Json distribution = {{"0", 0}, {"1", 0}, {"2", 0}}, stages = Json::object();
-        int64_t last = -1;
-        for (const auto &row : rows) {
-            int64_t seq = row.at("sequence").get<double>();
-            if (seq <= last)
-                throw std::runtime_error("audit found repeated frame " + name);
-            last = seq;
-            if (row.at(time).is_null())
-                continue;
-            double t = row.at(time);
-            if (t >= begin && t < end) {
-                displayed.push_back(row);
-                total_infer += row.at("infer_ms").get<double>();
-                total_draw += row.at("draw_ms").get<double>();
-                total_latency += row.at("latency_ms").get<double>();
-                if (c.workers.at(name).hand()) {
-                    std::string n = std::to_string(int(row.at("objects").get<double>()));
-                    distribution[n] = distribution.value(n, 0) + 1;
-                }
-            }
-        }
-        for (const auto &row : inferences) {
-            double t = row.at("inference_completed_at");
-            if (t >= begin && t < end) {
-                inferred.push_back(row);
-                for (const auto &k : stage_fields)
-                    stages[k] = stages.value(k, 0.) + row.value(k, 0.);
-            }
-        }
-        for (auto &[k, v] : stages.items())
-            v = v.get<double>() / std::max(size_t(1), inferred.size());
-        auto binding = ep_activity(before.at(name), after.at(name), worker_cores.at(name));
-        double fps = displayed.size() / (end - begin), infer_fps = inferred.size() / (end - begin);
-        Json result = {{"source", c.routes.at(name)},
-                       {"model_type", name.starts_with("mediapi")   ? "mediapi"
-                                      : name.starts_with("yolov8n") ? "yolov8n"
-                                                                    : "yolov8s"},
-                       {"frames", displayed.size()},
-                       {"inferred_frames", inferred.size()},
-                       {"fps", fps},
-                       {"inference_fps", infer_fps},
-                       {"sequence_strictly_increasing", true},
-                       {"requested_ep_cpus", worker_cores.at(name)},
-                       {"mean_infer_ms", total_infer / std::max(size_t(1), displayed.size())},
-                       {"mean_draw_ms", total_draw / std::max(size_t(1), displayed.size())},
-                       {"mean_latency_ms", total_latency / std::max(size_t(1), displayed.size())},
-                       {"hand_distribution", c.workers.at(name).hand() ? distribution : Json(nullptr)}};
-        result.update(binding);
-        if (!displayed.empty()) {
-            result["first_sequence"] = displayed.front()["sequence"];
-            result["last_sequence"] = displayed.back()["sequence"];
-        }
-        if (c.workers.at(name).hand())
-            result["mean_stage_ms"] = stages;
-        summary["results"][name] = result;
-        all = all && fps >= c.target_fps && infer_fps >= c.target_fps &&
-              binding.at("binding_verified").get<bool>();
-    }
-    Json owners = Json::object(), streams = Json::object(), payloads = Json::object();
-    for (auto [name, pid] : pids) {
-        summary["runtime_evidence"][name] = runtime_evidence(pid);
-        if (kill(pid, 0))
-            summary["all_processes_alive"] = false;
-    }
-    bool ownership = true;
-    for (const auto &s : c.streams) {
-        auto rows = csv_rows(o.run / (s.name + ".capture.csv"));
-        int frames = 0;
-        for (const auto &row : rows) {
-            double t = row.at("captured_at");
-            if (t >= begin && t < end)
-                ++frames;
-        }
-        streams[s.name] = {{"type", "camera"},
-                           {"source", s.source},
-                           {"frames", frames},
-                           {"fps", frames / (end - begin)},
-                           {"status", read_json(o.run / (s.name + ".source.json"))}};
-        std::vector<std::string> actual;
-        for (const auto &[name, e] : summary["runtime_evidence"].items()) {
-            bool owns = false;
-            for (auto &[fd, value] : e["device_fds"].items())
-                if (std::filesystem::weakly_canonical(value.get<std::string>()) ==
-                    std::filesystem::weakly_canonical(s.source))
-                    owns = true;
-            if (owns)
-                actual.push_back(name);
-        }
-        bool valid = actual == std::vector<std::string>{"source:" + s.name};
-        ownership = ownership && valid;
-        owners[s.name] = {{"device", s.source}, {"owners", actual}, {"verified", valid}};
-        payloads[s.name] = read_json(o.run / (s.name + ".payload-check.json"));
-    }
-    summary["streams"] = streams;
-    summary["camera_owners"] = owners;
-    summary["camera_source_owner_verified"] = ownership;
-    summary["single_camera_owner_verified"] = false;
-    summary["payload_checks"] = payloads;
-    summary["payload_check"] = payloads[c.streams[0].name];
-    summary["camera"] = streams[c.streams[0].name]["status"];
-    summary["all_20fps"] = all;
-    return summary;
 }
 static pid_t spawn_child(const AppConfig &c, const Options &o, const std::string &role) {
     pid_t pid = fork();
@@ -615,8 +340,8 @@ static pid_t spawn_child(const AppConfig &c, const Options &o, const std::string
                                      c.config_path.string(),
                                      "--role",
                                      role,
-                                     "--run",
-                                     o.run.string(),
+                                     "--control",
+                                     o.control,
                                      "--pool1",
                                      o.pool1,
                                      "--pool2",
@@ -631,125 +356,72 @@ static pid_t spawn_child(const AppConfig &c, const Options &o, const std::string
     _exit(127);
 }
 static int parent(AppConfig &c, Options &o) {
-    o.run = c.output_dir / unique_run();
-    std::filesystem::create_directories(o.run);
-    o.pool1 = "/cpp_all_" + std::to_string(getpid()) + "_0";
-    o.pool2 = "/cpp_all_" + std::to_string(getpid()) + "_1";
-    write_json(o.run / "config.used.json", c.used);
-    std::cout << "OUTPUT " << o.run.string() << std::endl;
+    const auto prefix = "/cpp_all_" + std::to_string(getpid());
+    o.control = prefix + "_control";
+    o.pool1 = prefix + "_0";
+    o.pool2 = prefix + "_1";
+    RuntimeControl control(o.control, true);
     auto pool1 = open_pool(c, o, c.streams[0].name, true), pool2 = open_pool(c, o, c.streams[1].name, true);
     std::map<std::string, pid_t> pids;
     std::map<std::string, int> exits;
-    Json error = nullptr;
-    std::vector<std::string> stuck;
-    std::optional<double> sources_started, begin;
-    Json before;
-    double boot = seconds(), last_status = 0;
-    auto snapshot = [&] {
-        Json j = Json::object();
-        for (const auto &name : worker_names)
-            j[name] = thread_snapshot(pids.at(name));
-        return j;
+    bool failed = false;
+    std::optional<double> sources_started;
+    double boot = seconds();
+    auto collect_exits = [&](bool shutting_down) {
+        for (const auto &[name, pid] : pids) {
+            if (exits.count(name))
+                continue;
+            int status = 0;
+            if (waitpid(pid, &status, WNOHANG) != pid)
+                continue;
+            int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+            exits[name] = code;
+            if (code || (!shutting_down && !stopped(control))) {
+                std::cerr << "CPP_ERROR worker " << name << " exited with code " << code << '\n';
+                failed = true;
+                control.request_stop();
+            }
+        }
     };
     try {
         for (const auto &name : worker_names)
             pids[name] = spawn_child(c, o, name);
         for (const auto &s : c.streams)
             pids["source:" + s.name] = spawn_child(c, o, "source:" + s.name);
-        write_json(o.run / "run.json",
-                   {{"parent_pid", getpid()}, {"pids", pids}, {"output_dir", o.run.string()}});
-        while (!stopped(o.run)) {
-            bool models_ready = true;
-            for (const auto &name : worker_names)
-                models_ready = models_ready && std::filesystem::exists(o.run / ("ready-" + name + ".json"));
-            if (models_ready && !std::filesystem::exists(o.run / "start.json"))
-                write_json(o.run / "start.json", {{"time", seconds()}});
-            bool cameras_ready = true;
-            for (const auto &s : c.streams)
-                cameras_ready =
-                    cameras_ready && std::filesystem::exists(o.run / ("ready-source-" + s.name + ".json"));
-            if (cameras_ready && !sources_started)
+        while (!stopped(control)) {
+            collect_exits(false);
+            if (control.sources_ready() && !sources_started)
                 sources_started = seconds();
-            if (models_ready && sources_started && !begin && seconds() - *sources_started >= c.warmup_s) {
-                begin = seconds();
-                before = snapshot();
-                std::cout << "BENCHMARK_STARTED" << std::endl;
-            }
-            if (begin && seconds() - *begin >= c.sample_s) {
-                double end = seconds();
-                auto after = snapshot();
-                Json s = summarize(c, o, pids, *begin, end, before, after);
-                write_json(o.run / "summary.json", s);
-                write_json(o.run / "thread-window.json", {{"before", before}, {"after", after}});
-                std::ofstream history(o.run / "summary-history.jsonl", std::ios::app);
-                history << s.dump() << '\n';
-                history.close();
-                std::cout << "BENCHMARK " << s.dump() << std::endl;
-                begin = end;
-                before = after;
-            }
-            for (auto [name, pid] : pids)
-                if (!exits.count(name)) {
-                    int status = 0;
-                    auto done = waitpid(pid, &status, WNOHANG);
-                    if (done == pid) {
-                        int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-                        exits[name] = code;
-                        if (!std::filesystem::exists(o.run / "request-stop.json")) {
-                            error = {{"name", name}, {"error", "unexpected child exit"}, {"exitcode", code}};
-                            interrupted.store(true);
-                        }
-                    }
-                }
-            if (seconds() - boot > 90 && (!models_ready || !sources_started))
+            if (seconds() - boot > 90 && (!control.models_ready() || !sources_started))
                 throw std::runtime_error("startup exceeded 90 seconds");
             if (o.duration > 0 && sources_started && seconds() - *sources_started >= o.duration)
                 break;
-            if (seconds() - last_status >= 1) {
-                Json progress = Json::object();
-                for (const auto &name : worker_names)
-                    progress[name] = read_json(o.run / (name + ".progress.json"));
-                write_json(o.run / "status.json", {{"ready", models_ready},
-                                                   {"sources_ready", cameras_ready},
-                                                   {"pids", pids},
-                                                   {"progress", progress}});
-                last_status = seconds();
-            }
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
     } catch (const std::exception &e) {
-        error = {{"error", e.what()}};
+        std::cerr << "CPP_ERROR " << e.what() << '\n';
+        failed = true;
     }
-    write_json(o.run / "request-stop.json",
-               {{"reason", error.is_null() ? "normal shutdown" : "worker failure"}});
+    control.request_stop();
     pool1->wake_all();
     pool2->wake_all();
-    for (auto [name, pid] : pids)
+    for (const auto &[name, pid] : pids)
         if (!exits.count(name))
             kill(pid, SIGTERM);
-    double deadline = seconds() + 15;
+    const double deadline = seconds() + 15;
     while (exits.size() < pids.size() && seconds() < deadline) {
-        for (auto [name, pid] : pids)
-            if (!exits.count(name)) {
-                int status = 0;
-                if (waitpid(pid, &status, WNOHANG) == pid)
-                    exits[name] = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-            }
+        collect_exits(true);
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
-    for (auto [name, pid] : pids)
+    for (const auto &[name, pid] : pids)
         if (!exits.count(name)) {
-            stuck.push_back(name);
+            std::cerr << "CPP_ERROR worker " << name << " did not stop; terminating it\n";
+            failed = true;
             kill(pid, SIGKILL);
             int status = 0;
-            waitpid(pid, &status, 0);
-            exits[name] = 137;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
         }
-    for (auto [name, code] : exits)
-        if (code && error.is_null())
-            error = {{"name", name}, {"error", "nonzero child exit"}, {"exitcode", code}};
-    write_json(o.run / "exit.json", {{"error", error}, {"stuck_workers", stuck}, {"exitcodes", exits}});
-    return error.is_null() && stuck.empty() ? 0 : 1;
+    return failed ? 1 : 0;
 }
 static Options parse(int argc, char **argv) {
     Options o;
@@ -768,8 +440,8 @@ static Options parse(int argc, char **argv) {
             o.no_display = true;
         else if (arg == "--role")
             o.role = value();
-        else if (arg == "--run")
-            o.run = value();
+        else if (arg == "--control")
+            o.control = value();
         else if (arg == "--pool1")
             o.pool1 = value();
         else if (arg == "--pool2")
@@ -795,11 +467,13 @@ int main(int argc, char **argv) {
         setenv("OPENBLAS_NUM_THREADS", "1", 1);
         setenv("OMP_NUM_THREADS", "1", 1);
         setenv("ORC_CODE", "backup", 1);
+        unsetenv("MEDIAPI_PROFILE_PREFIX");
+        unsetenv("MEDIAPI_EP_PROFILE");
+        unsetenv("ALL_YOLO_TIMING");
         cv::setNumThreads(1);
         auto c = load_config(o.config);
         if (o.no_display)
             c.display = false;
-        c.used["display"]["enabled"] = c.display;
         if (c.display && !getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY"))
             throw std::runtime_error("desktop display unavailable; use board terminal or --no-display");
         if (o.role.empty())
@@ -808,20 +482,14 @@ int main(int argc, char **argv) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (getppid() != parent_pid)
             return 1;
+        RuntimeControl control(o.control, false);
         if (o.role.starts_with("source:"))
-            source_worker(c, o, o.role.substr(7));
+            source_worker(c, o, control, o.role.substr(7));
         else
-            model_worker(c, o, o.role);
+            model_worker(c, o, control, o.role);
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "CPP_ERROR " << e.what() << std::endl;
-        if (!o.run.empty()) {
-            try {
-                write_json(o.run / ("error-" + std::to_string(getpid()) + ".json"),
-                           {{"role", o.role}, {"error", e.what()}});
-            } catch (...) {
-            }
-        }
         return 2;
     }
 }

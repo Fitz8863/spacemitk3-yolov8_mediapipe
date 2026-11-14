@@ -285,30 +285,32 @@ bool HandPipeline::decode_landmark(const Roi &r, const std::array<std::vector<fl
     hand.roi = r;
     return true;
 }
-std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &stats) {
+std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &stats, bool collect_timing) {
+    const auto wall_now = [collect_timing] { return collect_timing ? seconds() : 0.; };
+    const auto cpu_now = [collect_timing] { return collect_timing ? thread_seconds() : 0.; };
     stats = {};
-    double begin = seconds();
+    double begin = wall_now();
     auto rois = config_.tracking ? rois_ : std::vector<Roi>{};
     bool palm =
         rois.empty() || (rois.size() < 2 && frame_index_ - last_detection_ >= config_.recheck_interval);
     auto run_timed = [&](void *model, std::vector<float> &input, std::vector<float *> &out,
                          const std::vector<size_t> &sizes) {
-        double cpu = thread_seconds(), t = seconds();
+        double cpu = cpu_now(), t = wall_now();
         run(model, input, out, sizes);
-        stats.ep_caller_cpu_ms += (thread_seconds() - cpu) * 1000;
-        return (seconds() - t) * 1000;
+        stats.ep_caller_cpu_ms += (cpu_now() - cpu) * 1000;
+        return (wall_now() - t) * 1000;
     };
     if (palm) {
         last_detection_ = frame_index_;
-        double t = seconds();
+        double t = wall_now();
         crop(frame, {frame.cols / 2., frame.rows / 2., double(std::max(frame.cols, frame.rows)), 0},
              palm_crop_, cv::BORDER_CONSTANT);
-        stats.preprocess_ms += (seconds() - t) * 1000;
+        stats.preprocess_ms += (wall_now() - t) * 1000;
         if (observe_tensor)
             observe_tensor("palm", palm_crop_.tensor);
         std::vector<float *> outputs{palm_raw_.data(), palm_scores_.data()};
         stats.palm_ms = run_timed(palm_, palm_crop_.tensor, outputs, {2016 * 18, 2016});
-        t = seconds();
+        t = wall_now();
         auto detected = decode_palms(frame);
         for (const auto &r : detected) {
             double maximum = 0;
@@ -319,7 +321,7 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
             if (rois.size() >= 2)
                 break;
         }
-        stats.postprocess_ms += (seconds() - t) * 1000;
+        stats.postprocess_ms += (wall_now() - t) * 1000;
     }
     std::vector<Roi> selected;
     for (auto r : rois)
@@ -333,29 +335,29 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
     std::vector<HandResult> hands;
     std::vector<Roi> next;
     auto accept = [&](const Roi &r, const auto &outputs, size_t index) {
-        double t = seconds();
+        double t = wall_now();
         HandResult h;
         if (decode_landmark(r, outputs, index, h)) {
             next.push_back(next_roi(h.points));
             hands.push_back(h);
         }
-        stats.postprocess_ms += (seconds() - t) * 1000;
+        stats.postprocess_ms += (wall_now() - t) * 1000;
     };
     if (selected.size() == 2 && batch_) {
-        double t = seconds();
+        double t = wall_now();
         double cpu0 = 0, cpu1 = 0, wall0 = 0, wall1 = 0;
         auto future = crop_executor_.submit([&] {
-            double cpu = thread_seconds(), t0 = seconds();
+            double cpu = cpu_now(), t0 = wall_now();
             crop(frame, selected[1], right_crop_, cv::BORDER_REPLICATE);
-            wall1 = (seconds() - t0) * 1000;
-            cpu1 = (thread_seconds() - cpu) * 1000;
+            wall1 = (wall_now() - t0) * 1000;
+            cpu1 = (cpu_now() - cpu) * 1000;
         });
         std::exception_ptr error;
         try {
-            double cpu = thread_seconds(), t0 = seconds();
+            double cpu = cpu_now(), t0 = wall_now();
             crop(frame, selected[0], left_crop_, cv::BORDER_REPLICATE);
-            wall0 = (seconds() - t0) * 1000;
-            cpu0 = (thread_seconds() - cpu) * 1000;
+            wall0 = (wall_now() - t0) * 1000;
+            cpu0 = (cpu_now() - cpu) * 1000;
         } catch (...) {
             error = std::current_exception();
         }
@@ -369,7 +371,7 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
             std::rethrow_exception(error);
         stats.landmark_prepare_ms = wall0 + wall1;
         stats.landmark_prepare_cpu_ms = cpu0 + cpu1;
-        stats.landmark_prepare_wait_ms = (seconds() - t) * 1000;
+        stats.landmark_prepare_wait_ms = (wall_now() - t) * 1000;
         stats.preprocess_ms += wall0 + wall1;
         std::copy(left_crop_.tensor.begin(), left_crop_.tensor.end(), batch_tensor_.begin());
         std::copy(right_crop_.tensor.begin(), right_crop_.tensor.end(),
@@ -384,11 +386,11 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         accept(selected[1], batch_out_, 1);
     } else
         for (size_t i = 0; i < selected.size(); ++i) {
-            double cpu = thread_seconds(), t = seconds();
+            double cpu = cpu_now(), t = wall_now();
             crop(frame, selected[i], left_crop_, cv::BORDER_REPLICATE);
-            stats.landmark_prepare_ms += (seconds() - t) * 1000;
-            stats.landmark_prepare_cpu_ms += (thread_seconds() - cpu) * 1000;
-            stats.preprocess_ms += (seconds() - t) * 1000;
+            stats.landmark_prepare_ms += (wall_now() - t) * 1000;
+            stats.landmark_prepare_cpu_ms += (cpu_now() - cpu) * 1000;
+            stats.preprocess_ms += (wall_now() - t) * 1000;
             if (observe_tensor)
                 observe_tensor("landmark", left_crop_.tensor);
             std::vector<float *> outputs;
@@ -399,7 +401,7 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         }
     rois_ = std::move(next);
     ++frame_index_;
-    stats.pipeline_ms = (seconds() - begin) * 1000;
+    stats.pipeline_ms = (wall_now() - begin) * 1000;
     return hands;
 }
 Json HandStats::json() const {

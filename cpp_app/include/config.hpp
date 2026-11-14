@@ -26,8 +26,7 @@ struct AppConfig {
     Json used;
     bool display = true, hugepages = true;
     int preview_width = 640, shared_slots = 3;
-    double prepare_fps = 21, target_fps = 20, warmup_s = 10, sample_s = 60;
-    std::filesystem::path output_dir;
+    double prepare_fps = 21, target_fps = 20;
     std::map<std::string, std::pair<int, int>> positions;
     std::vector<StreamConfig> streams;
     std::map<std::string, WorkerConfig> workers;
