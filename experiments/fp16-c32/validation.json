@@ -1,0 +1,467 @@
+{
+  "date": "2026-11-16",
+  "baseline_commit": "8a4a95e5419f8facde05ed534a267c39448dce5b",
+  "status": "experimental; six-stream 20 FPS acceptance failed; default runtime untouched",
+  "verdicts": {
+    "directbatch": {
+      "mediapi": {
+        "improvements_ms": [
+          0.4249310606733161,
+          0.19596383192325817,
+          -0.14348866185833486
+        ],
+        "median_improvement_ms": 0.19596383192325817,
+        "adopt": false
+      },
+      "mediapi_2": {
+        "improvements_ms": [
+          0.15969843086528357,
+          0.08328308360210457,
+          -0.41488274811068493
+        ],
+        "median_improvement_ms": 0.08328308360210457,
+        "adopt": false
+      }
+    },
+    "ortreuse": {
+      "mediapi": {
+        "improvements_ms": [
+          -0.15261721792480643,
+          0.034790878597313224,
+          -0.11133565346317909
+        ],
+        "median_improvement_ms": -0.11133565346317909,
+        "adopt": false
+      },
+      "mediapi_2": {
+        "improvements_ms": [
+          -0.20133143841654544,
+          0.14663995464236024,
+          -0.22742408841097728
+        ],
+        "median_improvement_ms": -0.20133143841654544,
+        "adopt": false
+      }
+    },
+    "dwalign": {
+      "mediapi": {
+        "improvements_ms": [
+          3.5737418849922165,
+          4.2802706900687895,
+          3.6632013000527266
+        ],
+        "median_improvement_ms": 3.6632013000527266,
+        "adopt": true
+      },
+      "mediapi_2": {
+        "improvements_ms": [
+          3.390758676844385,
+          4.133690723917844,
+          3.504814348664638
+        ],
+        "median_improvement_ms": 3.504814348664638,
+        "adopt": true
+      }
+    }
+  },
+  "raw_numeric": {
+    "raw_cases_per_model": 64,
+    "models": 3,
+    "bitwise_equal": true
+  },
+  "acceptance": {
+    "variant": "dwalign",
+    "returncode": 0,
+    "reports": [
+      {
+        "windows": [
+          {
+            "complete": true,
+            "display_fps": 19.766666666666666,
+            "displayed": 1186,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 0,
+            "inference_fps": 19.75,
+            "inferred": 1185,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 50.46582759415951
+          },
+          {
+            "complete": true,
+            "display_fps": 19.666666666666668,
+            "displayed": 1180,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 1,
+            "inference_fps": 19.666666666666668,
+            "inferred": 1180,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 50.623802540348294
+          },
+          {
+            "complete": true,
+            "display_fps": 19.766666666666666,
+            "displayed": 1186,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 2,
+            "inference_fps": 19.766666666666666,
+            "inferred": 1186,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 50.49082614058094
+          }
+        ],
+        "worker": "yolov8s"
+      },
+      {
+        "windows": [
+          {
+            "complete": true,
+            "display_fps": 16.766666666666666,
+            "displayed": 1006,
+            "hand_distribution": [
+              146,
+              30,
+              830
+            ],
+            "index": 0,
+            "inference_fps": 16.766666666666666,
+            "inferred": 1006,
+            "mean_landmark_ms": 46.64678670615574,
+            "mean_palm_ms": 6.996551007944276,
+            "mean_processing_ms": 59.46846306066526
+          },
+          {
+            "complete": true,
+            "display_fps": 17.216666666666665,
+            "displayed": 1033,
+            "hand_distribution": [
+              188,
+              239,
+              606
+            ],
+            "index": 1,
+            "inference_fps": 17.216666666666665,
+            "inferred": 1033,
+            "mean_landmark_ms": 41.25413681396904,
+            "mean_palm_ms": 10.907128114292275,
+            "mean_processing_ms": 57.445640104015006
+          },
+          {
+            "complete": true,
+            "display_fps": 17.633333333333333,
+            "displayed": 1058,
+            "hand_distribution": [
+              14,
+              5,
+              1039
+            ],
+            "index": 2,
+            "inference_fps": 17.633333333333333,
+            "inferred": 1058,
+            "mean_landmark_ms": 49.68529045561461,
+            "mean_palm_ms": 0.6802702816487123,
+            "mean_processing_ms": 56.64874239746479
+          }
+        ],
+        "worker": "mediapi"
+      },
+      {
+        "windows": [
+          {
+            "complete": true,
+            "display_fps": 19.983333333333334,
+            "displayed": 1199,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 0,
+            "inference_fps": 19.983333333333334,
+            "inferred": 1199,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 49.815518640829765
+          },
+          {
+            "complete": true,
+            "display_fps": 19.983333333333334,
+            "displayed": 1199,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 1,
+            "inference_fps": 19.983333333333334,
+            "inferred": 1199,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 49.82138041516489
+          },
+          {
+            "complete": true,
+            "display_fps": 20.0,
+            "displayed": 1200,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 2,
+            "inference_fps": 20.0,
+            "inferred": 1200,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 49.88618099768549
+          }
+        ],
+        "worker": "yolov8n"
+      },
+      {
+        "windows": [
+          {
+            "complete": true,
+            "display_fps": 19.6,
+            "displayed": 1176,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 0,
+            "inference_fps": 19.6,
+            "inferred": 1176,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 50.63150288261648
+          },
+          {
+            "complete": true,
+            "display_fps": 19.666666666666668,
+            "displayed": 1180,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 1,
+            "inference_fps": 19.666666666666668,
+            "inferred": 1180,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 50.62174640499229
+          },
+          {
+            "complete": true,
+            "display_fps": 19.566666666666666,
+            "displayed": 1174,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 2,
+            "inference_fps": 19.566666666666666,
+            "inferred": 1174,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 50.58120526051608
+          }
+        ],
+        "worker": "yolov8s_2"
+      },
+      {
+        "windows": [
+          {
+            "complete": true,
+            "display_fps": 19.766666666666666,
+            "displayed": 1186,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 0,
+            "inference_fps": 19.766666666666666,
+            "inferred": 1186,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 49.95088310758438
+          },
+          {
+            "complete": true,
+            "display_fps": 19.95,
+            "displayed": 1197,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 1,
+            "inference_fps": 19.95,
+            "inferred": 1197,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 49.87838592882807
+          },
+          {
+            "complete": true,
+            "display_fps": 19.783333333333335,
+            "displayed": 1187,
+            "hand_distribution": [
+              0,
+              0,
+              0
+            ],
+            "index": 2,
+            "inference_fps": 19.783333333333335,
+            "inferred": 1187,
+            "mean_landmark_ms": 0.0,
+            "mean_palm_ms": 0.0,
+            "mean_processing_ms": 49.97904427289643
+          }
+        ],
+        "worker": "yolov8n_2"
+      },
+      {
+        "windows": [
+          {
+            "complete": true,
+            "display_fps": 17.633333333333333,
+            "displayed": 1058,
+            "hand_distribution": [
+              56,
+              310,
+              692
+            ],
+            "index": 0,
+            "inference_fps": 17.633333333333333,
+            "inferred": 1058,
+            "mean_landmark_ms": 42.733891541787486,
+            "mean_palm_ms": 6.709603709828932,
+            "mean_processing_ms": 55.71369111793981
+          },
+          {
+            "complete": true,
+            "display_fps": 18.65,
+            "displayed": 1119,
+            "hand_distribution": [
+              27,
+              537,
+              555
+            ],
+            "index": 1,
+            "inference_fps": 18.65,
+            "inferred": 1119,
+            "mean_landmark_ms": 38.73098011175836,
+            "mean_palm_ms": 8.436028599539119,
+            "mean_processing_ms": 52.79455375700038
+          },
+          {
+            "complete": true,
+            "display_fps": 17.15,
+            "displayed": 1029,
+            "hand_distribution": [
+              15,
+              30,
+              984
+            ],
+            "index": 2,
+            "inference_fps": 17.15,
+            "inferred": 1029,
+            "mean_landmark_ms": 49.00651384516442,
+            "mean_palm_ms": 1.147235585030429,
+            "mean_processing_ms": 57.63743202866913
+          }
+        ],
+        "worker": "mediapi_2"
+      }
+    ],
+    "fps_pass": false,
+    "dual_frames": {
+      "mediapi": 2475,
+      "mediapi_2": 2231
+    },
+    "dual_acceptance_complete": false
+  },
+  "resource_cost_ms": {
+    "none": {
+      "mediapi": 45.83652697402259,
+      "mediapi_2": 46.61551829824631
+    },
+    "capture": {
+      "mediapi": 47.656969188819716,
+      "mediapi_2": 48.68339840525564
+    },
+    "gpu": {
+      "mediapi": 49.398869787278514,
+      "mediapi_2": 50.43529781836727
+    },
+    "display": {
+      "mediapi": 58.28331427199956,
+      "mediapi_2": 59.449361674810326
+    }
+  },
+  "delivery_verification": {
+    "runtime_contracts": "passed",
+    "runtime_control": "passed",
+    "pure_cpp_candidate_numeric": "52 frames, 257 tensor/raw-output files bitwise equal",
+    "raw_model_output_checks": 640,
+    "ctrl_c_smoke": {
+      "parent": 2518011,
+      "children": [
+        2518013,
+        2518014,
+        2518015,
+        2518016,
+        2518017,
+        2518018,
+        2518019,
+        2518020
+      ],
+      "camera_owners": {
+        "/dev/video1": [
+          2518019
+        ],
+        "/dev/video3": [
+          2518020
+        ]
+      },
+      "sigint_exit": 0,
+      "remaining_children": [],
+      "residual_shm": [],
+      "roles": [
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role yolov8n --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display ",
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role yolov8s --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display ",
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role mediapi --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display ",
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role yolov8n_2 --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display ",
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role yolov8s_2 --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display ",
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role mediapi_2 --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display ",
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role source:camera --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display ",
+        "/home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/cpp_app/build/all_cpp --config /home/spacemit/projects/kehu_11.9-cpp/experiments/fp16-c32/config.json --role source:camera2 --control /cpp_all_2518011_control --pool1 /cpp_all_2518011_0 --pool2 /cpp_all_2518011_1 --no-display "
+      ]
+    },
+    "original_assets_unchanged": {
+      "config.json": "3efc85ff67bf20011302e1229bd083a558f2c5ad6f1359a9a87a3280973e11fe",
+      "cpp_app/build/all_cpp": "dd9261f46c6169c799c4692ad74e4e294ee49a3ca0b7aa6943b541b47a0439ba",
+      "build/libhand_ort.so": "e5728fd3523911f2d96a1cb57e62037afc32f5db42c8c9f01b9938546cbdf039",
+      "build/liball_yolo.so": "c0c7982838d9d2a1ba2317891b460c506fa2020584e902085801e0446175ffa9",
+      "build/liball_camera.so": "9e766bc2e7f0605feda967f7ac25ec4b7f9cbf05ad90dc86d0655cf84099a4f2"
+    }
+  }
+}

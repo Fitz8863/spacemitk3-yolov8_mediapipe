@@ -1,0 +1,72 @@
+[
+  {
+    "source": "hand_landmarks_detector.onnx",
+    "source_sha256": "4e907034d4ceec079320098bef8c28acd629d1a97754b3edf72d923030f3966c",
+    "output": "hand_landmarks_detector.c32.onnx",
+    "sha256": "d7ec29449e35408bb123834d9c8c8e39443aae5065aeca01e1880f5b52a8efce",
+    "changes": [
+      {
+        "name": "model_1/model/re_lu_5/Relu6;model_1/model/batch_normalization_7/FusedBatchNormV3;model_1/model/batch_normalization_10/FusedBatchNormV3;model_1/model/depthwise_conv2d_3/depthwise;model_1/model/depthwise_conv2d_2/depthwise",
+        "channels": 144,
+        "aligned_channels": 160,
+        "kernel": [
+          3,
+          3
+        ]
+      },
+      {
+        "name": "model_1/model/re_lu_7/Relu6;model_1/model/batch_normalization_10/FusedBatchNormV3;model_1/model/depthwise_conv2d_3/depthwise",
+        "channels": 144,
+        "aligned_channels": 160,
+        "kernel": [
+          5,
+          5
+        ]
+      },
+      {
+        "name": "model_1/model/re_lu_9/Relu6;model_1/model/batch_normalization_13/FusedBatchNormV3;model_1/model/batch_normalization_16/FusedBatchNormV3;model_1/model/depthwise_conv2d_5/depthwise;model_1/model/depthwise_conv2d_4/depthwise",
+        "channels": 240,
+        "aligned_channels": 256,
+        "kernel": [
+          5,
+          5
+        ]
+      }
+    ]
+  },
+  {
+    "source": "hand_landmarks_detector_batch2.onnx",
+    "source_sha256": "ed746fd49ec60d793f23b829baf0cf1cf93d4ae7b2e1e2c1716d635506320278",
+    "output": "hand_landmarks_detector_batch2.c32.onnx",
+    "sha256": "9b34429f58dd70619a492818de1ef6451e3c0fdb4d4297ea0e81e34701c74057",
+    "changes": [
+      {
+        "name": "model_1/model/re_lu_5/Relu6;model_1/model/batch_normalization_7/FusedBatchNormV3;model_1/model/batch_normalization_10/FusedBatchNormV3;model_1/model/depthwise_conv2d_3/depthwise;model_1/model/depthwise_conv2d_2/depthwise",
+        "channels": 144,
+        "aligned_channels": 160,
+        "kernel": [
+          3,
+          3
+        ]
+      },
+      {
+        "name": "model_1/model/re_lu_7/Relu6;model_1/model/batch_normalization_10/FusedBatchNormV3;model_1/model/depthwise_conv2d_3/depthwise",
+        "channels": 144,
+        "aligned_channels": 160,
+        "kernel": [
+          5,
+          5
+        ]
+      },
+      {
+        "name": "model_1/model/re_lu_9/Relu6;model_1/model/batch_normalization_13/FusedBatchNormV3;model_1/model/batch_normalization_16/FusedBatchNormV3;model_1/model/depthwise_conv2d_5/depthwise;model_1/model/depthwise_conv2d_4/depthwise",
+        "channels": 240,
+        "aligned_channels": 256,
+        "kernel": [
+          5,
+          5
+        ]
+      }
+    ]
+  }
+]
