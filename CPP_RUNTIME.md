@@ -80,13 +80,8 @@ python3 cpp_app/tests/golden_compare.py
 
 原生输入 tensor 按 float32 逐位核对；跟踪坐标在必要位置显式保留 float32 舍入边界，避免很小的ROI差异在后续插值/模型运行中放大。历史迁移验证见 `CPP_VALIDATION.md`；当前纯运行入口需在重启后另行观察性能。未检出手的现场FPS不代表双手现场验收。
 
-## 回退
+## Python fallback
 
-新 worktree 中的 `./run.sh` 仍保留基点提交的 Python 入口。需要本次迁移前已优化的 Python 版本时使用原工作区：
+C++ 是本仓库面向客户的默认入口：首次运行用 ./start.sh 构建并启动；之后 ./start.sh 直接启动。根目录 config.json 默认选用当前 FP16 双手优化模型。
 
-```bash
-cd /home/spacemit/projects/kehu_11.9/All
-./run.sh --config config.json
-```
-
-两个入口均需先停止正在运行的另一个版本。C++ 未设为原分支的默认入口，分支未合并、未推送。
+./run_cpp.sh 仍可直接用于开发和指定配置；./run.sh 保留作 Python 回退入口。两套入口会争用摄像头，切换前先正常退出当前程序。

@@ -1,15 +1,15 @@
-# MediaPipe FP16 双手关键点：三个卷积块的通道对齐实验
+# MediaPipe FP16 双手关键点优化版与实测
 
-状态：可选实验。2026-12-01 在 K3 上使用系统 EP `2.0.8+20261201`，固定输入有收益，真实双摄六窗口未通过每路 20 FPS 验收。默认 `config.json` 保留原模型。
+状态：当前客户入口默认使用此 FP16 双手 batch2 模型。2026-12-01 在 K3 上使用系统 EP `2.0.8+20261201` 做过固定输入和真实双摄六窗口对照；六窗口尚未达到每路 20 FPS。
 
 ## 板上运行
 
 ```bash
-cd /home/spacemit/projects/kehu_11.9-cpp-p0
-./run_cpp.sh --config experiments/fp16-block32/config.json
+cd ~/projects/kehu_11.9-cpp
+./start.sh
 ```
 
-退出后运行 `./run_cpp.sh --config config.json` 即可用同一分支的卡帧检测和原 FP16 模型。要回到整个原版，使用 `/home/spacemit/projects/kehu_11.9-cpp/run_cpp.sh`。正式入口不写性能日志或 CSV。
+客户启动入口 ./start.sh 使用根目录 config.json，默认加载本对齐模型。直接调用 ./run_cpp.sh --config experiments/fp16-block32/config.json 可复现本实验配置。运行入口不写性能日志或 CSV。
 
 ## 改动与数值检查
 

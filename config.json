@@ -64,7 +64,7 @@
     ]
   },
   "mediapi": {
-    "models": "models/hand",
+    "models": "experiments/fp16-block32/models",
     "intra_threads": 1,
     "ep_affinity": "11",
     "max_hands": 2,
@@ -134,7 +134,7 @@
     ]
   },
   "mediapi_2": {
-    "models": "models/hand",
+    "models": "experiments/fp16-block32/models",
     "intra_threads": 1,
     "ep_affinity": "15",
     "max_hands": 2,

@@ -1,46 +1,33 @@
-完整C++入口：`./run_cpp.sh --config config.json`；构建：`./build_cpp.sh`。运行说明见[CPP_RUNTIME.md](CPP_RUNTIME.md)，实测及限制见[CPP_VALIDATION.md](CPP_VALIDATION.md)。Python入口仍保留为回退。
+# SpaceMIT K3 双摄六模型识别
 
-C++入口现为纯采集/推理/显示：不生成CSV、JSON报告、截图或周期日志；FPS仅在窗口中显示。原`metrics`配置仅供历史入口/工具使用。
+在 SpaceMIT K3 上运行两路摄像头：每路各运行 person/face YOLOv8n、YOLOv8s 和 MediaPipe 手部识别，共六个实时窗口。
 
+## 快速开始
 
-# K3 双摄像头、六模型并发
+先在板端安装配套的 SpaceMIT EP/ORT/SpeRT 软件包（由项目方单独提供）。首次启动还需要板端 GCC、CMake、OpenCV、GStreamer 和 OpenCL 开发环境。程序不会自动安装或替换系统组件。
 
-板端桌面启动：
+在 K3 的桌面终端执行：
 
-```bash
-cd ~/projects/kehu_11.9/All
-./run.sh
-```
+    git clone https://github.com/Fitz8863/spacemitk3-yolov8_mediapipe.git
+    cd spacemitk3-yolov8_mediapipe
+    ./start.sh
 
-每个摄像头各运行 YOLOv8n、YOLOv8s、MediaPipe，共六个推理进程和六个桌面窗口。每路摄像头只打开一次，采集出的帧分发给本路三个模型；各窗口独立处理最新帧，不互相等待，不重复旧结果补帧。
+首次运行会检查构建工具并编译项目；后续直接启动。此入口默认使用当前选定的 FP16 双手优化模型。运行时不需要 Python，也不写 CSV 或性能报告。
 
-| 摄像头 | YOLOv8n | YOLOv8s | MediaPipe |
-| --- | --- | --- | --- |
-| C930e `/dev/video1`，1280×720 MJPEG@30 | EP8 | EP9/10 | EP11 |
-| Sonix `/dev/video3`，1920×1080 MJPEG@30 | EP12 | EP13/14 | EP15 |
+## 使用
 
-两组均保留双手识别、同帧batch2和每3帧补做掌检。启动预热及60秒统计窗口检查实际活跃EP核，不只核对配置。采集、调用和显示线程使用X100核0～7。
+- 正常退出：按 Ctrl+C、Q、Esc，或关闭任一窗口；程序会统一停止六个模型和两路采集。
+- 没有桌面窗口时：运行 ./start.sh --no-display。
+- 限时运行：运行 ./start.sh --duration 80。
+- 摄像头、窗口布局和其他运行参数见 config.json；默认摄像头为 /dev/video1 和 /dev/video3。
+- 显示模式需要先登录板端桌面。通过 SSH 启动时，使用已登录桌面用户并分配终端；也可以使用 --no-display。
 
-两路MJPEG使用VPU解码，分别共享一份OpenCL GPU准备的640×640 YOLO张量。MediaPipe原生裁剪保留CPU路径。共享输入由租约保护，六个显示消费者各有独立预览副本，画面与本模型的框/骨架来自同一帧。
+如果启动提示缺少 EP 或开发依赖，请先安装项目方提供的适配板端系统的软件包，再重新运行。若摄像头被占用，请先退出正在使用它的程序。
 
-C930e的DRI=0 JPEG头由原生管线兼容处理，原熵数据保持不变；两摄像头均关闭`exposure_dynamic_framerate`，避免自动曝光降低实际帧率。曝光和场景仍影响成像，首帧及真实桌面画面用于确认输入。
+## 兼容性与性能说明
 
-VPU刚启动时可能输出未标记的破碎帧：采集端先读取8个有效样本，丢弃前7个，才发布首帧；运行中拒绝带`CORRUPTED`、`DECODE_ONLY`或`GAP`标志的缓冲。打开相机的总等待上限仍为8秒，`camera*.source.final.json`记录`startup_discarded`和`rejected_frames`。这是应用层规避，底层VPU仍可能报告启动错误。
+程序针对 K3 的 RISC-V 64 位系统构建，依赖板端的 OpenCV、GStreamer/VPU、OpenCL 和匹配的 SpaceMIT EP 运行环境；不能直接复制到 x86 或未安装配套运行库的系统。
 
-模型初始化后会为本进程已驻留的私有匿名内存建议使用大页，减少地址转换开销；设备和共享帧映射均排除，不修改全局内核策略。`pipeline.hugepages=false`可关闭此优化；每模型的实际结果记录在`.memory.json`。
+2026-12-01 在本项目 K3 板的六窗口双手场景实测，MediaPipe 两路约为 18.43 FPS 和 17.62 FPS。数值会随场景和板端软件栈变化；这组结果不代表六路均稳定达到 20 FPS。
 
-修改`config.json`中的`streams`与`routes`后重启。支持`/dev/videoN`和`/dev/v4l/by-id/`稳定设备路径。模型和源码均在All内。Q、Esc、关闭任一窗口或Ctrl+C统一退出并释放两路摄像头。
-
-```bash
-./run.sh --duration 80
-./run.sh --no-display --duration 80
-PYTHONPATH=src python3 -m unittest discover -s tests -v
-python3 verify.py outputs/本次目录
-python3 verify.py outputs/本次目录 --require-two-hands
-```
-
-每次生成`outputs/YYYYMMDD-HHMMSS-*`，记录六模型的推理/显示CSV、两路源后端/采集CSV/首帧、PID、设备所有权和实际EP核。预热10秒后每60秒生成`summary.json`，推理FPS与显示FPS分别统计。MediaPipe CSV另外记录掌检、关键点、前后处理耗时。
-
-当前性能目标是六路显示均达到20 FPS并通过固定EP核检查，同时保留双手识别；用户不要求性能统计窗口内持续出现双手。`--require-two-hands`用于额外的双手专项检查，要求两路MediaPipe各有至少90%结果检出双手。历史记录和最新实测边界见`VALIDATION.md`。
-
-本地Git：`main`为单源基线；`dual-input`为此前三模型版本；当前`dual-camera-six-models`为每摄像头三个模型的修正版。切换前正常停止应用，原生源码变化后执行`./build.sh`。全部提交留在本地，不推送远端。`outputs/historical-configs/`内的旧三模型配置仅留作历史参考，当前六模型加载器不会接受旧路由。
+开发说明和详细对照记录见 CPP_RUNTIME.md、CPP_VALIDATION.md 及 experiments/fp16-block32/README.md。
