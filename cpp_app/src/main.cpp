@@ -14,9 +14,11 @@
 #include <csignal>
 #include <condition_variable>
 #include <iostream>
+#include <iomanip>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <thread>
@@ -360,6 +362,49 @@ static pid_t spawn_child(const AppConfig &c, const Options &o, const std::string
     execv(argv[0], argv.data());
     _exit(127);
 }
+using FpsCounts = std::array<uint64_t, 6>;
+static FpsCounts fps_counts(const RuntimeControl &control, ProgressStage stage) {
+    FpsCounts counts{};
+    for (unsigned i = 0; i < counts.size(); ++i)
+        counts[i] = control.completed_count(stage, i);
+    return counts;
+}
+static void print_fps_table(const AppConfig &c, const FpsCounts &previous_inference,
+                            const FpsCounts &previous_display, const FpsCounts &inference,
+                            const FpsCounts &display, double elapsed, bool terminal) {
+    std::ostringstream out;
+    if (terminal)
+        out << "\033[2J\033[H";
+    out << std::fixed << std::setprecision(2)
+        << "Live FPS (last " << elapsed << " s)\n"
+        << "+--------------+----------+-----------+-------------+\n"
+        << "| MODEL        | CAMERA   | INFER FPS | DISPLAY FPS |\n"
+        << "+--------------+----------+-----------+-------------+\n";
+    for (unsigned i = 0; i < worker_names.size(); ++i) {
+        const double infer_fps = double(inference[i] - previous_inference[i]) / elapsed;
+        out << "| " << std::left << std::setw(12) << worker_names[i] << " | "
+            << std::setw(8) << c.routes.at(worker_names[i]) << " | " << std::right << std::setw(9)
+            << std::setprecision(1) << infer_fps << " | ";
+        if (c.display) {
+            const double display_fps = double(display[i] - previous_display[i]) / elapsed;
+            out << std::setw(11) << display_fps;
+        } else {
+            out << std::setw(11) << "--";
+        }
+        out << " |\n" << std::setprecision(2);
+    }
+    out << "+--------------+----------+-----------+-------------+\n\n";
+    const std::string text = out.str();
+    size_t offset = 0;
+    while (offset < text.size()) {
+        const ssize_t written = ::write(STDOUT_FILENO, text.data() + offset, text.size() - offset);
+        if (written < 0 && errno == EINTR)
+            continue;
+        if (written <= 0)
+            break;
+        offset += static_cast<size_t>(written);
+    }
+}
 static int parent(AppConfig &c, Options &o) {
     const auto prefix = "/cpp_all_" + std::to_string(getpid());
     o.control = prefix + "_control";
@@ -377,6 +422,10 @@ static int parent(AppConfig &c, Options &o) {
         routes[i] = c.routes.at(worker_names[i]) == c.streams[0].name ? 0 : 1;
     ProgressWatchdog watchdog(routes);
     double next_check = boot;
+    FpsCounts previous_inference{}, previous_display{};
+    std::optional<double> fps_window_started;
+    double next_fps_report = 0.;
+    const bool terminal_output = isatty(STDOUT_FILENO);
     auto collect_exits = [&](bool shutting_down) {
         for (const auto &[name, pid] : pids) {
             if (exits.count(name))
@@ -417,6 +466,22 @@ static int parent(AppConfig &c, Options &o) {
                         (source ? c.streams.at(stall->index).name : worker_names.at(stall->index)) +
                         " last_sequence=" + std::to_string(stall->sequence));
                 }
+            }
+            if (sources_started && !fps_window_started) {
+                previous_inference = fps_counts(control, ProgressStage::inference);
+                previous_display = fps_counts(control, ProgressStage::display);
+                fps_window_started = now;
+                next_fps_report = now + 1.;
+            } else if (fps_window_started && now >= next_fps_report) {
+                const double elapsed = now - *fps_window_started;
+                const auto inference = fps_counts(control, ProgressStage::inference);
+                const auto display = fps_counts(control, ProgressStage::display);
+                print_fps_table(c, previous_inference, previous_display, inference, display, elapsed,
+                                terminal_output);
+                previous_inference = inference;
+                previous_display = display;
+                fps_window_started = now;
+                next_fps_report = now + 1.;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }

@@ -22,6 +22,19 @@ static bool exists(const std::string &name) {
     close(fd);
     return true;
 }
+static void check_frame_counts(const std::string &name) {
+    using S = ProgressStage;
+    RuntimeControl owner(name, true), worker(name, false);
+    worker.completed(S::inference, 2, 5);
+    worker.completed(S::inference, 2, 19);
+    worker.completed(S::display, 2, 19);
+    require(worker.last_completed(S::inference, 2) == 19, "latest sequence remains available");
+    require(worker.completed_count(S::inference, 2) == 2,
+            "inference count measures completions, not latest-only sequence gaps");
+    require(worker.completed_count(S::display, 2) == 1, "display count is independent");
+    require(worker.completed_count(S::inference, 1) == 0, "per-route counters are independent");
+    require(worker.completed_count(S::source, 0) == 0, "capture path has no FPS counter overhead");
+}
 static void check_stages(const std::string &name) {
     using S = ProgressStage;
     RuntimeControl control(name, true), worker(name, false);
@@ -101,6 +114,7 @@ int main(int argc, char **argv) {
             return opened.stopped() && opened.models_ready() && opened.sources_ready() ? 0 : 2;
         }
         const std::string prefix = "/cpp_control_test_" + std::to_string(getpid());
+        check_frame_counts(prefix + "_fps");
         check_stages(prefix + "_progress");
         const auto name = prefix + "_flags";
         {

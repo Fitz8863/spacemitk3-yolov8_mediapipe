@@ -11,11 +11,14 @@
 
 namespace cppall {
 struct RuntimeControl::Shared {
-    static constexpr uint32_t signature = 0x43504332;
+    static constexpr uint32_t signature = 0x43504333;
     uint32_t magic = signature;
     std::atomic<uint32_t> models{0}, sources{0}, stop{0};
     // Single writer per stage; keep independent workers off the same cache line.
-    struct alignas(64) Slot { std::atomic<int64_t> sequence{-1}; };
+    struct alignas(64) Slot {
+        std::atomic<int64_t> sequence{-1};
+        std::atomic<uint64_t> count{0};
+    };
     std::array<Slot, 2> capture;
     std::array<Slot, 6> infer, display;
     Slot &slot(ProgressStage stage, unsigned i) {
@@ -29,6 +32,7 @@ struct RuntimeControl::Shared {
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static_assert(std::atomic<int64_t>::is_always_lock_free);
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
 RuntimeControl::RuntimeControl(std::string name, bool owner) : name_(std::move(name)), owner_(owner) {
     try {
         fd_ = shm_open(name_.c_str(), O_RDWR | O_CLOEXEC | (owner ? O_CREAT | O_EXCL : 0), 0600);
@@ -83,10 +87,16 @@ bool RuntimeControl::sources_ready() const {
 void RuntimeControl::request_stop() { shared_->stop.store(1, std::memory_order_release); }
 bool RuntimeControl::stopped() const { return shared_->stop.load(std::memory_order_acquire) != 0; }
 void RuntimeControl::completed(ProgressStage stage, unsigned i, int64_t sequence) {
-    shared_->slot(stage, i).sequence.store(sequence, std::memory_order_relaxed);
+    auto &slot = shared_->slot(stage, i);
+    slot.sequence.store(sequence, std::memory_order_relaxed);
+    if (stage != ProgressStage::source)
+        slot.count.fetch_add(1, std::memory_order_relaxed);
 }
 int64_t RuntimeControl::last_completed(ProgressStage stage, unsigned i) const {
     return shared_->slot(stage, i).sequence.load(std::memory_order_relaxed);
+}
+uint64_t RuntimeControl::completed_count(ProgressStage stage, unsigned i) const {
+    return shared_->slot(stage, i).count.load(std::memory_order_relaxed);
 }
 std::optional<StageStall> ProgressWatchdog::poll(const RuntimeControl &control, double now, bool enabled) {
     if (control.stopped() || !control.sources_ready() || !control.models_ready()) return {};

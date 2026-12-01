@@ -27,6 +27,7 @@ class RuntimeControl {
     bool stopped() const;
     void completed(ProgressStage, unsigned index, int64_t sequence);
     int64_t last_completed(ProgressStage, unsigned index) const;
+    uint64_t completed_count(ProgressStage, unsigned index) const;
 
   private:
     struct Shared;

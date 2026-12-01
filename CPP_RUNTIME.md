@@ -40,7 +40,7 @@ ssh -t spacemit-k3 'cd /home/spacemit/projects/kehu_11.9-cpp && ./run_cpp.sh --c
 
 Q、Esc、关闭任一窗口或 Ctrl+C 都会停止全部 worker 并释放摄像头。不要同时启动 Python 和 C++ 版本抢占摄像头。--duration 从两路摄像头初始化完成后开始计时；默认运行到手动停止。
 
-运行时不需要 Python。主进程和八个 worker 都是 C++ 程序；仅开发时的数值对照、生命周期与报告校验脚本使用 Python。部署需要项目内的 build/*.so、cpp_app/build/all_cpp、模型和 config.json，以及板端已有动态库；不要只复制一个二进制。
+运行时不需要 Python。主进程和八个 worker 都是 C++ 程序；仅开发时的数值对照、生命周期与报告校验脚本使用 Python。主进程每秒从共享完成计数器计算六路最近间隔的推理/显示 FPS 并刷新终端表格；没有显示时该列标为 --。计数只在共享内存中维护，不写日志文件。部署需要项目内的 build/*.so、cpp_app/build/all_cpp、模型和 config.json，以及板端已有动态库；不要只复制一个二进制。
 
 ## 与现有版本相同的配置
 
