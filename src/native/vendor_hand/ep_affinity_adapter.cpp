@@ -1,7 +1,7 @@
-// This application-local adapter uses spert's public configured-stream API.
-// EP2.0.8 requests only a core count through stream_create_with_backend().
+// EP builds use either the count-only or the configured SpeRT stream entry point.
 #include "ep_affinity_adapter.h"
 #include <spert_engine.hpp>
+#include <dlfcn.h>
 #include <atomic>
 #include <algorithm>
 #include <fstream>
@@ -56,12 +56,21 @@ std::string ep_binding_json() {
 }
 
 namespace spert { namespace detail {
-StreamState* stream_create_with_backend(BackendInstance* backend,uint32_t count) {
+StreamState* stream_create_config_with_backend(BackendInstance* backend, uint32_t count,
+                                               const int* ids, uint32_t id_count) {
+  using Create = decltype(&stream_create_config_with_backend);
+  static const auto create = reinterpret_cast<Create>(dlsym(
+      RTLD_NEXT, "_ZN5spert6detail33stream_create_config_with_backendEPNS0_15BackendInstanceEjPKij"));
+  if (!create) return nullptr;
   std::lock_guard<std::mutex> lock(config_mutex);
-  if (runtime_cores.empty()) return stream_create_config_with_backend(backend,count,nullptr,0);
+  if (runtime_cores.empty()) return create(backend,count,ids,id_count);
   const uint32_t selected=count==0?runtime_cores.size():std::min<uint32_t>(count,runtime_cores.size());
-  auto* stream=stream_create_config_with_backend(backend,selected,runtime_cores.data(),selected);
+  auto* stream=create(backend,selected,runtime_cores.data(),selected);
   if (stream && stream_granted(stream)==selected) configured_streams.fetch_add(1);
   return stream;
+}
+
+StreamState* stream_create_with_backend(BackendInstance* backend, uint32_t count) {
+  return stream_create_config_with_backend(backend,count,nullptr,0);
 }
 }}
