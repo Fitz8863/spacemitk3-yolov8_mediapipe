@@ -22,6 +22,58 @@ static bool exists(const std::string &name) {
     close(fd);
     return true;
 }
+static void check_stages(const std::string &name) {
+    using S = ProgressStage;
+    RuntimeControl control(name, true), worker(name, false);
+    const std::array<unsigned, 6> routes{0, 0, 0, 1, 1, 1};
+    ProgressWatchdog monitor(routes);
+    require(!monitor.poll(control, 0, true), "boot is outside watchdog");
+    for (unsigned i = 0; i < 6; ++i) worker.model_ready(i);
+    worker.source_ready(0);
+    require(!monitor.poll(control, 100, true), "slow second camera is not a runtime stall");
+    worker.source_ready(1);
+    auto publish = [&](int seq) {
+        for (unsigned i = 0; i < 2; ++i) worker.completed(S::source, i, seq);
+        for (unsigned i = 0; i < 6; ++i) {
+            worker.completed(S::inference, i, seq);
+            worker.completed(S::display, i, seq);
+        }
+    };
+    publish(0);
+    require(!monitor.poll(control, 101, true), "first sampled frame zero counts");
+    for (unsigned t = 1; t <= 8; ++t) {
+        worker.completed(S::source, 0, t);
+        for (unsigned i = 0; i < 3; ++i) {
+            worker.completed(S::inference, i, t);
+            worker.completed(S::display, i, t);
+        }
+        auto fault = monitor.poll(control, 101+t, true);
+        if (t < 8) require(!fault, "stall grace period");
+        else require(fault && fault->stage == S::source && fault->index == 1 && fault->sequence == 0,
+                     "blocked capture takes priority over dependent workers");
+    }
+    auto isolate = [&](S target, bool display) {
+        ProgressWatchdog m(routes);
+        publish(20);
+        require(!m.poll(control, 200, display), "initial observation");
+        std::optional<StageStall> fault;
+        for (unsigned n = 1; n <= 8; ++n) {
+            for (unsigned i = 0; i < 2; ++i) worker.completed(S::source, i, 20+n);
+            for (unsigned i = 0; i < 6; ++i) {
+                if (i == 2 && target == S::inference) continue;
+                worker.completed(S::inference, i, 20+n);
+                if (i != 2 || target != S::display) worker.completed(S::display, i, 20+n);
+            }
+            fault = m.poll(control, 200+n, display);
+        }
+        if (target == S::display && !display) require(!fault, "headless ignores display");
+        else require(fault && fault->stage == target && fault->index == 2 && fault->sequence == 20,
+                     "report the blocked stage and last completed frame");
+    };
+    isolate(S::inference, true); isolate(S::display, true); isolate(S::display, false);
+    control.request_stop();
+    require(!monitor.poll(control, 400, true), "intentional shutdown bypasses watchdog");
+}
 struct Children {
     std::vector<pid_t> pids;
     ~Children() {
@@ -49,6 +101,7 @@ int main(int argc, char **argv) {
             return opened.stopped() && opened.models_ready() && opened.sources_ready() ? 0 : 2;
         }
         const std::string prefix = "/cpp_control_test_" + std::to_string(getpid());
+        check_stages(prefix + "_progress");
         const auto name = prefix + "_flags";
         {
             RuntimeControl owner(name, true);

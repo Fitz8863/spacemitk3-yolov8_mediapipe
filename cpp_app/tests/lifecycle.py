@@ -24,8 +24,8 @@ def wait_sources(run,p,timeout=90):
  while time.monotonic()<end:
   if p.poll() is not None:raise RuntimeError('process exited before cameras ready: '+str(p.returncode))
   try:
-   magic,models,sources,stop=struct.unpack('=4I',control.read_bytes())
-   if magic==0x43504331 and models==0x3f and sources==3 and not stop:return
+   magic,models,sources,stop=struct.unpack_from('=4I',control.read_bytes())
+   if magic==0x43504332 and models==0x3f and sources==3 and not stop:return
   except FileNotFoundError:pass
   time.sleep(.05)
  raise RuntimeError('cameras not ready')

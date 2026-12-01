@@ -85,7 +85,8 @@ static void source_worker(const AppConfig &c, const Options &o, RuntimeControl &
     handles.gpu = api.gpu_create(640, 640);
     if (!handles.gpu)
         throw std::runtime_error(api.gpu_error());
-    control.source_ready(name == c.streams[0].name ? 0 : 1);
+    const unsigned source_id = name == c.streams[0].name ? 0 : 1;
+    control.source_ready(source_id);
     std::vector<uint8_t> nv12(size_t(s.width) * s.height * 3 / 2);
     auto next = Clock::now();
     int timeouts = 0;
@@ -126,6 +127,7 @@ static void source_worker(const AppConfig &c, const Options &o, RuntimeControl &
                 cv::resize(bgr, preview, preview.size(), 0, 0, cv::INTER_LINEAR);
             FramePool::Meta meta{sequence, captured, pts, scale, gpu_ms, px, py};
             writer.commit(meta);
+            control.completed(ProgressStage::source, source_id, sequence);
         }
         ++sequence;
     }
@@ -196,7 +198,8 @@ static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &c
         auto [x, y] = c.positions.at(name);
         cv::moveWindow(title, x, y);
     }
-    control.model_ready(model_index(name));
+    const unsigned worker_id = model_index(name);
+    control.model_ready(worker_id);
     std::mutex mutex;
     std::condition_variable changed;
     std::shared_ptr<Result> pending;
@@ -239,6 +242,7 @@ static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &c
                 lease.release();
                 last = result->sequence;
                 ++inferred;
+                control.completed(ProgressStage::inference, worker_id, last);
                 {
                     std::lock_guard lock(mutex);
                     pending = std::move(result);
@@ -303,6 +307,7 @@ static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &c
                     control.request_stop();
                     break;
                 }
+                if (result) control.completed(ProgressStage::display, worker_id, last);
             }
             if (finished.load() && !result)
                 break;
@@ -367,6 +372,11 @@ static int parent(AppConfig &c, Options &o) {
     bool failed = false;
     std::optional<double> sources_started;
     double boot = seconds();
+    std::array<unsigned, 6> routes{};
+    for (unsigned i=0; i<routes.size(); ++i)
+        routes[i] = c.routes.at(worker_names[i]) == c.streams[0].name ? 0 : 1;
+    ProgressWatchdog watchdog(routes);
+    double next_check = boot;
     auto collect_exits = [&](bool shutting_down) {
         for (const auto &[name, pid] : pids) {
             if (exits.count(name))
@@ -396,6 +406,18 @@ static int parent(AppConfig &c, Options &o) {
                 throw std::runtime_error("startup exceeded 90 seconds");
             if (o.duration > 0 && sources_started && seconds() - *sources_started >= o.duration)
                 break;
+            const double now = seconds();
+            if (sources_started && now >= next_check) {
+                next_check = now + 1.;
+                if (auto stall = watchdog.poll(control, now, c.display)) {
+                    const bool source = stall->stage == ProgressStage::source;
+                    const char *stage = source ? "capture" :
+                        stall->stage == ProgressStage::inference ? "inference" : "display";
+                    throw std::runtime_error(std::string("STALL stage=") + stage + " route=" +
+                        (source ? c.streams.at(stall->index).name : worker_names.at(stall->index)) +
+                        " last_sequence=" + std::to_string(stall->sequence));
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
     } catch (const std::exception &e) {

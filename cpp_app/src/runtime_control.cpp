@@ -11,13 +11,25 @@
 
 namespace cppall {
 struct RuntimeControl::Shared {
-    static constexpr uint32_t signature = 0x43504331;
+    static constexpr uint32_t signature = 0x43504332;
     uint32_t magic = signature;
     std::atomic<uint32_t> models{0}, sources{0}, stop{0};
+    // Single writer per stage; keep independent workers off the same cache line.
+    struct alignas(64) Slot { std::atomic<int64_t> sequence{-1}; };
+    std::array<Slot, 2> capture;
+    std::array<Slot, 6> infer, display;
+    Slot &slot(ProgressStage stage, unsigned i) {
+        switch (stage) {
+        case ProgressStage::source: return capture.at(i);
+        case ProgressStage::inference: return infer.at(i);
+        case ProgressStage::display: return display.at(i);
+        }
+        throw std::logic_error("invalid progress stage");
+    }
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
+static_assert(std::atomic<int64_t>::is_always_lock_free);
 RuntimeControl::RuntimeControl(std::string name, bool owner) : name_(std::move(name)), owner_(owner) {
-    static_assert(sizeof(Shared) == 4 * sizeof(uint32_t));
     try {
         fd_ = shm_open(name_.c_str(), O_RDWR | O_CLOEXEC | (owner ? O_CREAT | O_EXCL : 0), 0600);
         if (fd_ < 0)
@@ -70,4 +82,35 @@ bool RuntimeControl::sources_ready() const {
 }
 void RuntimeControl::request_stop() { shared_->stop.store(1, std::memory_order_release); }
 bool RuntimeControl::stopped() const { return shared_->stop.load(std::memory_order_acquire) != 0; }
+void RuntimeControl::completed(ProgressStage stage, unsigned i, int64_t sequence) {
+    shared_->slot(stage, i).sequence.store(sequence, std::memory_order_relaxed);
+}
+int64_t RuntimeControl::last_completed(ProgressStage stage, unsigned i) const {
+    return shared_->slot(stage, i).sequence.load(std::memory_order_relaxed);
+}
+std::optional<StageStall> ProgressWatchdog::poll(const RuntimeControl &control, double now, bool enabled) {
+    if (control.stopped() || !control.sources_ready() || !control.models_ready()) return {};
+    auto sample = [&](auto &slots, ProgressStage stage) {
+        for (unsigned i=0; i<slots.size(); ++i) {
+            auto seq = control.last_completed(stage, i);
+            if (!started_ || seq != slots[i].sequence) slots[i] = {seq, now};
+        }
+    };
+    sample(capture_, ProgressStage::source);
+    sample(inference_, ProgressStage::inference);
+    if (enabled) sample(display_, ProgressStage::display);
+    started_ = true;
+    auto stale = [&](const Observed &s) { return now - s.changed >= timeout_seconds; };
+    for (unsigned i=0; i<capture_.size(); ++i)
+        if (stale(capture_[i])) return StageStall{ProgressStage::source, i, capture_[i].sequence};
+    // A consumer with no newer upstream frame is waiting, not stuck.
+    for (unsigned i=0; i<inference_.size(); ++i)
+        if (stale(inference_[i]) && capture_.at(sources_[i]).sequence > inference_[i].sequence)
+            return StageStall{ProgressStage::inference, i, inference_[i].sequence};
+    if (enabled)
+        for (unsigned i=0; i<display_.size(); ++i)
+            if (stale(display_[i]) && inference_[i].sequence > display_[i].sequence)
+                return StageStall{ProgressStage::display, i, display_[i].sequence};
+    return {};
+}
 } // namespace cppall

@@ -12,4 +12,8 @@ C++ entry options: `--config`, `--duration`, `--no-display`. Internal `--role`, 
 
 Normal execution creates no output directory, CSV, JSON report, screenshots or periodic benchmark output. A tiny POSIX shared-memory control object replaces the old ready/start/stop files. The six windows retain actual inference/display counters for their FPS overlay; all displayed frames still come from completed model results. Per-stage timing is disabled in the live MediaPipe path. Explicitly invoked developer probes can still produce diagnostic artifacts; the Python fallback and historical audit tools are separate entry points.
 
+After both cameras and all six models are ready, the supervisor samples completed frame sequences once a second. A stage with no progress for eight seconds is reported as `STALL` with its route and last sequence. Capture is checked first; inference and display are checked only if a newer upstream result is available. A frame with zero detections still counts. Headless runs skip the display check. A stall exits the group with a nonzero status; the launcher does not restart automatically.
+
+For a K3 fault-injection build, use `cmake --build cpp_app/build --target fault_check`. On the board desktop, run that binary with the same display and library environment as `run_cpp.sh` and set `P0_TEST_STALL=capture`, `inference` or `display`. The selected thread stops advancing after the first 50 source sequences. The production binary does not contain this hook.
+
 Vendored nlohmann/json 3.11.3 is used under its MIT license in `third_party/nlohmann/`. All OpenCV/GStreamer/OpenCL/ORT/EP/SpeRT libraries remain dynamically linked on K3.
