@@ -1,5 +1,6 @@
 #include "runtime_control.hpp"
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
@@ -34,6 +35,24 @@ static void check_frame_counts(const std::string &name) {
     require(worker.completed_count(S::display, 2) == 1, "display count is independent");
     require(worker.completed_count(S::inference, 1) == 0, "per-route counters are independent");
     require(worker.completed_count(S::source, 0) == 0, "capture path has no FPS counter overhead");
+}
+static void check_fps_samples(const std::string &name) {
+    RuntimeControl owner(name, true), worker(name, false);
+    require(!worker.current_fps(2), "HUD waits for the first shared FPS sample");
+    const auto published = owner.publish_fps(2, 20.7494, 21.0514);
+    require(std::abs(published.inference_fps - 20.749) < 1e-9 &&
+                std::abs(published.display_fps - 21.051) < 1e-9,
+            "published FPS sample has millifps precision");
+    const auto observed = worker.current_fps(2);
+    require(observed && std::abs(observed->inference_fps - published.inference_fps) < 1e-9 &&
+                std::abs(observed->display_fps - published.display_fps) < 1e-9,
+            "worker HUD reads the same paired sample as the supervisor");
+    owner.publish_fps(2, 19.7, 20.7);
+    const auto updated = worker.current_fps(2);
+    require(updated && std::abs(updated->inference_fps - 19.7) < 1e-9 &&
+                std::abs(updated->display_fps - 20.7) < 1e-9,
+            "worker observes the next shared sample");
+    require(!worker.current_fps(1), "FPS samples are isolated by model route");
 }
 static void check_stages(const std::string &name) {
     using S = ProgressStage;
@@ -115,6 +134,7 @@ int main(int argc, char **argv) {
         }
         const std::string prefix = "/cpp_control_test_" + std::to_string(getpid());
         check_frame_counts(prefix + "_fps");
+        check_fps_samples(prefix + "_shared_fps");
         check_stages(prefix + "_progress");
         const auto name = prefix + "_flags";
         {

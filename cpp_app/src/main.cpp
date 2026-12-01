@@ -207,8 +207,6 @@ static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &c
     std::shared_ptr<Result> pending;
     std::exception_ptr error;
     std::atomic<bool> cancel{false}, finished{false};
-    std::atomic<uint64_t> inferred{0};
-    uint64_t displayed = 0;
     auto infer = [&] {
         try {
             bind_x100();
@@ -243,7 +241,6 @@ static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &c
                 }
                 lease.release();
                 last = result->sequence;
-                ++inferred;
                 control.completed(ProgressStage::inference, worker_id, last);
                 {
                     std::lock_guard lock(mutex);
@@ -260,7 +257,6 @@ static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &c
         changed.notify_one();
     };
     std::thread inference(infer);
-    double begin = seconds();
     int64_t last = -1;
     try {
         while (!cancel.load() && !stopped(control)) {
@@ -292,15 +288,14 @@ static void model_worker(const AppConfig &c, const Options &o, RuntimeControl &c
                                         {a.x, std::max(38, a.y - 4)}, cv::FONT_HERSHEY_SIMPLEX, .45,
                                         {40, 190, 255}, 1, cv::LINE_AA);
                         }
-                    double elapsed = std::max(.001, seconds() - begin);
+                    const auto fps = control.current_fps(worker_id);
+                    const std::string fps_text = fps
+                        ? cv::format("D %.1f | I %.1f FPS", fps->display_fps, fps->inference_fps)
+                        : "D -- | I -- FPS";
                     cv::rectangle(preview, {0, 0}, {preview.cols, 30}, {20, 20, 20}, -1);
-                    cv::putText(preview,
-                                name + cv::format(" D %.1f | I %.1f FPS | objects %d",
-                                                  (displayed + 1) / elapsed, inferred.load() / elapsed,
-                                                  result->objects),
+                    cv::putText(preview, name + " " + fps_text + cv::format(" | objects %d", result->objects),
                                 {8, 22}, cv::FONT_HERSHEY_SIMPLEX, .48, {255, 255, 255}, 1, cv::LINE_AA);
                     cv::imshow(title, preview);
-                    ++displayed;
                 }
             }
             if (c.display) {
@@ -363,15 +358,14 @@ static pid_t spawn_child(const AppConfig &c, const Options &o, const std::string
     _exit(127);
 }
 using FpsCounts = std::array<uint64_t, 6>;
+using FpsSamples = std::array<FpsSample, 6>;
 static FpsCounts fps_counts(const RuntimeControl &control, ProgressStage stage) {
     FpsCounts counts{};
     for (unsigned i = 0; i < counts.size(); ++i)
         counts[i] = control.completed_count(stage, i);
     return counts;
 }
-static void print_fps_table(const AppConfig &c, const FpsCounts &previous_inference,
-                            const FpsCounts &previous_display, const FpsCounts &inference,
-                            const FpsCounts &display, double elapsed, bool terminal) {
+static void print_fps_table(const AppConfig &c, const FpsSamples &samples, double elapsed, bool terminal) {
     std::ostringstream out;
     if (terminal)
         out << "\033[2J\033[H";
@@ -381,13 +375,12 @@ static void print_fps_table(const AppConfig &c, const FpsCounts &previous_infere
         << "| MODEL        | CAMERA   | INFER FPS | DISPLAY FPS |\n"
         << "+--------------+----------+-----------+-------------+\n";
     for (unsigned i = 0; i < worker_names.size(); ++i) {
-        const double infer_fps = double(inference[i] - previous_inference[i]) / elapsed;
+        const double infer_fps = samples[i].inference_fps;
         out << "| " << std::left << std::setw(12) << worker_names[i] << " | "
             << std::setw(8) << c.routes.at(worker_names[i]) << " | " << std::right << std::setw(9)
             << std::setprecision(1) << infer_fps << " | ";
         if (c.display) {
-            const double display_fps = double(display[i] - previous_display[i]) / elapsed;
-            out << std::setw(11) << display_fps;
+            out << std::setw(11) << samples[i].display_fps;
         } else {
             out << std::setw(11) << "--";
         }
@@ -476,8 +469,13 @@ static int parent(AppConfig &c, Options &o) {
                 const double elapsed = now - *fps_window_started;
                 const auto inference = fps_counts(control, ProgressStage::inference);
                 const auto display = fps_counts(control, ProgressStage::display);
-                print_fps_table(c, previous_inference, previous_display, inference, display, elapsed,
-                                terminal_output);
+                FpsSamples samples{};
+                for (unsigned i = 0; i < samples.size(); ++i) {
+                    const double infer_fps = double(inference[i] - previous_inference[i]) / elapsed;
+                    const double display_fps = double(display[i] - previous_display[i]) / elapsed;
+                    samples[i] = control.publish_fps(i, infer_fps, display_fps);
+                }
+                print_fps_table(c, samples, elapsed, terminal_output);
                 previous_inference = inference;
                 previous_display = display;
                 fps_window_started = now;
