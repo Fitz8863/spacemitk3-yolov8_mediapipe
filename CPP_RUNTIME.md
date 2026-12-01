@@ -2,22 +2,34 @@
 
 独立分支：`cpp-all-runtime`。独立 worktree：`/home/spacemit/projects/kehu_11.9-cpp`。原来的 `dual-camera-six-models` 工作区位于 `/home/spacemit/projects/kehu_11.9/All`，未切换、清理或重置。
 
-## 运行
+## 编译
 
-在 K3 桌面终端：
+在项目根目录单独执行编译：
 
 ```bash
-cd /home/spacemit/projects/kehu_11.9-cpp
+./build_cpp.sh
+```
+
+首次缺少本工程的三个原生库时会先由 build.sh 构建；之后编译 C++ 程序并运行测试。只修改配置不需要重编译。
+
+使用板端 GCC/CMake、OpenCV 4.10、GStreamer 1.28、OpenCL、厂商 ORT a2、SpaceMIT EP 和 SpeRT 动态库。不会自动安装系统包或替换系统 SDK。JSON 解析库 nlohmann/json 3.11.3 已内置，MIT 许可证随附。
+
+## 运行
+
+编译成功后，再单独启动程序：
+
+```bash
 ./run_cpp.sh --config config.json
 ```
 
-通过开发机 SSH 运行并在板端显示（先在板端登录 `spacemit` 桌面）：
+通过 SSH 在板端编译，再启动桌面程序（先在板端登录 spacemit 桌面）：
 
 ```bash
+ssh spacemit-k3 'cd /home/spacemit/projects/kehu_11.9-cpp && ./build_cpp.sh'
 ssh -t spacemit-k3 'cd /home/spacemit/projects/kehu_11.9-cpp && ./run_cpp.sh --config config.json'
 ```
 
-已经 SSH 登录时，直接运行与板端终端相同的两条命令即可。`run_cpp.sh` 会验证现有显示环境，必要时从同一用户的 Xwayland/Xorg 进程读取显示号和授权文件，选择 X11 后端以保留六窗口位置；不用手工固定 `DISPLAY=:0`。板端仍停在登录界面时会提前提示，显示模式在启动 worker 前退出。脚本不修改桌面登录设置或 X11 访问控制；`--no-display` 不依赖桌面，运行仍不需要 Python。
+已经 SSH 登录时也分两步执行：先 ./build_cpp.sh 编译，再 ./run_cpp.sh --config config.json 运行。run_cpp.sh 会验证现有显示环境，必要时从同一用户的 Xwayland/Xorg 进程读取显示号和授权文件；不用手工固定 DISPLAY=:0。板端仍停在登录界面时，显示模式会在启动 worker 前退出；--no-display 不依赖桌面。
 
 限时测试和无界面模式：
 
@@ -26,19 +38,9 @@ ssh -t spacemit-k3 'cd /home/spacemit/projects/kehu_11.9-cpp && ./run_cpp.sh --c
 ./run_cpp.sh --config config.json --no-display --duration 80
 ```
 
-Q、Esc、关闭任意一个窗口或 Ctrl+C 都会停止全部 worker 并释放摄像头。不要同时启动 Python 和 C++ 版本抢占摄像头。`--duration`从两路摄像头初始化完成后开始计时；默认运行到手动停止。
+Q、Esc、关闭任一窗口或 Ctrl+C 都会停止全部 worker 并释放摄像头。不要同时启动 Python 和 C++ 版本抢占摄像头。--duration 从两路摄像头初始化完成后开始计时；默认运行到手动停止。
 
-运行不需要 Python。主进程和八个 worker 都是 C++ 程序；仅开发时的数值对照、生命周期与报告校验脚本使用 Python。
-
-## 构建与依赖
-
-```bash
-./build_cpp.sh
-```
-
-使用板端 GCC/CMake、OpenCV 4.10、GStreamer 1.28、OpenCL、厂商 ORT a2、SpaceMIT EP 2.0.8 和 SpeRT 动态库。没有安装系统包或替换系统 SDK。首次缺少本工程的三个原生库时由原 `build.sh` 构建；后续只编译 C++ 应用和测试，避免反复重建 YOLO/摄像头库。
-
-JSON 解析库 nlohmann/json 3.11.3 已内置，MIT 许可证随附。部署需要项目内的 `build/*.so`、`cpp_app/build/all_cpp`、模型和 `config.json`，以及板端已有动态库；不要只复制一个二进制。
+运行时不需要 Python。主进程和八个 worker 都是 C++ 程序；仅开发时的数值对照、生命周期与报告校验脚本使用 Python。部署需要项目内的 build/*.so、cpp_app/build/all_cpp、模型和 config.json，以及板端已有动态库；不要只复制一个二进制。
 
 ## 与现有版本相同的配置
 
@@ -82,6 +84,4 @@ python3 cpp_app/tests/golden_compare.py
 
 ## Python fallback
 
-C++ 是本仓库面向客户的默认入口：首次运行用 ./start.sh 构建并启动；之后 ./start.sh 直接启动。根目录 config.json 默认选用当前 FP16 双手优化模型。
-
-./run_cpp.sh 仍可直接用于开发和指定配置；./run.sh 保留作 Python 回退入口。两套入口会争用摄像头，切换前先正常退出当前程序。
+客户流程分为编译和运行两步：先 ./build_cpp.sh，再 ./run_cpp.sh --config config.json。根目录 config.json 默认选用当前 FP16 双手优化模型。./run.sh 保留作 Python 回退入口；两套入口会争用摄像头，切换前先正常退出当前程序。

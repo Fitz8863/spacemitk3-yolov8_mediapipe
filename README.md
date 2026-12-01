@@ -4,29 +4,37 @@
 
 ## 快速开始
 
-先在板端安装配套的 SpaceMIT EP/ORT/SpeRT 软件包（由项目方单独提供）。首次启动还需要板端 GCC、CMake、OpenCV、GStreamer 和 OpenCL 开发环境。程序不会自动安装或替换系统组件。
+先在板端安装配套的 SpaceMIT EP/ORT/SpeRT 软件包（由项目方单独提供）。首次编译还需要板端 GCC、CMake、OpenCV、GStreamer 和 OpenCL 开发环境。程序不会自动安装或替换系统组件。
 
-在 K3 的桌面终端执行：
+在 K3 的桌面终端克隆仓库：
 
     git clone https://github.com/Fitz8863/spacemitk3-yolov8_mediapipe.git
     cd spacemitk3-yolov8_mediapipe
-    ./start.sh
 
-首次运行会检查构建工具并编译项目；后续直接启动。此入口默认使用当前选定的 FP16 双手优化模型。运行时不需要 Python，也不写 CSV 或性能报告。
+### 1. 编译
 
-## 使用
+    ./build_cpp.sh
 
-- 正常退出：按 Ctrl+C、Q、Esc，或关闭任一窗口；程序会统一停止六个模型和两路采集。
-- 没有桌面窗口时：运行 ./start.sh --no-display。
-- 限时运行：运行 ./start.sh --duration 80。
-- 摄像头、窗口布局和其他运行参数见 config.json；默认摄像头为 /dev/video1 和 /dev/video3。
-- 显示模式需要先登录板端桌面。通过 SSH 启动时，使用已登录桌面用户并分配终端；也可以使用 --no-display。
+首次编译会构建运行所需的原生库和 C++ 程序，并运行 C++ 测试。更新源码后重新编译；只修改 config.json 不需要重新编译。
 
-如果启动提示缺少 EP 或开发依赖，请先安装项目方提供的适配板端系统的软件包，再重新运行。若摄像头被占用，请先退出正在使用它的程序。
+### 2. 运行
+
+    ./run_cpp.sh --config config.json
+
+此命令读取仓库根目录的 config.json，使用当前选定的 FP16 双手优化模型。程序默认持续运行，按 Ctrl+C、Q、Esc 或关闭任一窗口即可退出，并统一停止六个模型和两路摄像头。
+
+限时或无桌面运行：
+
+    ./run_cpp.sh --config config.json --duration 80
+    ./run_cpp.sh --config config.json --no-display
+
+显示模式需要先登录板端桌面。通过 SSH 启动时，使用已登录桌面用户并分配终端。程序运行不需要 Python，也不写 CSV 或性能报告。
+
+如果编译或启动提示缺少 EP 或开发依赖，请先安装项目方提供的适配板端系统的软件包。若摄像头被占用，请先退出正在使用它的程序。
 
 ## 修改配置
 
-./start.sh 自动读取仓库根目录的 config.json。修改配置前先退出程序；保存后重新运行 ./start.sh，无需重新编译。
+运行命令通过 --config config.json 读取仓库根目录的 config.json。修改配置前先退出程序；保存后再次运行即可，无需重新编译。
 
 | 配置位置 | 常用参数 | 用途 |
 |---|---|---|

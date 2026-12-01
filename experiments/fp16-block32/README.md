@@ -1,15 +1,16 @@
 # MediaPipe FP16 双手关键点优化版与实测
 
-状态：当前客户入口默认使用此 FP16 双手 batch2 模型。2026-12-01 在 K3 上使用系统 EP `2.0.8+20261201` 做过固定输入和真实双摄六窗口对照；六窗口尚未达到每路 20 FPS。
+状态：根目录 config.json 默认使用此 FP16 双手 batch2 模型。2026-12-01 在 K3 上使用系统 EP `2.0.8+20261201` 做过固定输入和真实双摄六窗口对照；六窗口尚未达到每路 20 FPS。
 
 ## 板上运行
 
 ```bash
 cd ~/projects/kehu_11.9-cpp
-./start.sh
+./build_cpp.sh
+./run_cpp.sh --config config.json
 ```
 
-客户启动入口 ./start.sh 使用根目录 config.json，默认加载本对齐模型。直接调用 ./run_cpp.sh --config experiments/fp16-block32/config.json 可复现本实验配置。运行入口不写性能日志或 CSV。
+先运行 ./build_cpp.sh 编译，再运行 ./run_cpp.sh --config config.json 启动；根目录配置默认加载本对齐模型。直接调用 ./run_cpp.sh --config experiments/fp16-block32/config.json 可指定本实验配置。运行入口不写性能日志或 CSV。
 
 ## 改动与数值检查
 
