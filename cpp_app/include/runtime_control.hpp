@@ -11,6 +11,10 @@ struct StageStall {
     unsigned index;
     int64_t sequence;
 };
+struct FpsSample {
+    double inference_fps = 0.;
+    double display_fps = 0.;
+};
 // Startup and shutdown state shared by the supervisor and its eight exec'ed
 // workers. No persistent files or periodic reporting are needed.
 class RuntimeControl {
@@ -28,6 +32,8 @@ class RuntimeControl {
     void completed(ProgressStage, unsigned index, int64_t sequence);
     int64_t last_completed(ProgressStage, unsigned index) const;
     uint64_t completed_count(ProgressStage, unsigned index) const;
+    FpsSample publish_fps(unsigned index, double inference_fps, double display_fps);
+    std::optional<FpsSample> current_fps(unsigned index) const;
 
   private:
     struct Shared;

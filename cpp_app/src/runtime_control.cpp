@@ -1,8 +1,10 @@
 #include "runtime_control.hpp"
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include <sys/mman.h>
@@ -11,7 +13,7 @@
 
 namespace cppall {
 struct RuntimeControl::Shared {
-    static constexpr uint32_t signature = 0x43504333;
+    static constexpr uint32_t signature = 0x43504334;
     uint32_t magic = signature;
     std::atomic<uint32_t> models{0}, sources{0}, stop{0};
     // Single writer per stage; keep independent workers off the same cache line.
@@ -21,6 +23,11 @@ struct RuntimeControl::Shared {
     };
     std::array<Slot, 2> capture;
     std::array<Slot, 6> infer, display;
+    struct alignas(64) FpsSlot {
+        std::atomic<uint64_t> rates{0};
+        std::atomic<uint32_t> ready{0};
+    };
+    std::array<FpsSlot, 6> fps;
     Slot &slot(ProgressStage stage, unsigned i) {
         switch (stage) {
         case ProgressStage::source: return capture.at(i);
@@ -97,6 +104,27 @@ int64_t RuntimeControl::last_completed(ProgressStage stage, unsigned i) const {
 }
 uint64_t RuntimeControl::completed_count(ProgressStage stage, unsigned i) const {
     return shared_->slot(stage, i).count.load(std::memory_order_relaxed);
+}
+FpsSample RuntimeControl::publish_fps(unsigned i, double inference_fps, double display_fps) {
+    auto encode = [](double fps) {
+        constexpr double scale = 1000.;
+        if (!std::isfinite(fps) || fps < 0. || fps > double(std::numeric_limits<uint32_t>::max()) / scale)
+            throw std::runtime_error("invalid FPS sample");
+        return static_cast<uint32_t>(std::llround(fps * scale));
+    };
+    const uint32_t inference = encode(inference_fps), display = encode(display_fps);
+    const uint64_t packed = (uint64_t(inference) << 32) | display;
+    auto &slot = shared_->fps.at(i);
+    slot.rates.store(packed, std::memory_order_relaxed);
+    slot.ready.store(1, std::memory_order_release);
+    return {double(inference) / 1000., double(display) / 1000.};
+}
+std::optional<FpsSample> RuntimeControl::current_fps(unsigned i) const {
+    const auto &slot = shared_->fps.at(i);
+    if (!slot.ready.load(std::memory_order_acquire))
+        return {};
+    const uint64_t packed = slot.rates.load(std::memory_order_relaxed);
+    return FpsSample{double(packed >> 32) / 1000., double(uint32_t(packed)) / 1000.};
 }
 std::optional<StageStall> ProgressWatchdog::poll(const RuntimeControl &control, double now, bool enabled) {
     if (control.stopped() || !control.sources_ready() || !control.models_ready()) return {};
