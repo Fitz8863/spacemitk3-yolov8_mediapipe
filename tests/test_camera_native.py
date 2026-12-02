@@ -13,7 +13,7 @@ class NativeCameraTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             executable=Path(directory)/'camera_frames'
             subprocess.run(['g++','-O2','-std=c++17','-ffunction-sections','-fdata-sections',
-                            str(ROOT/'tests/test_camera_frames.cpp'),*flags,'-lpthread',
+                            str(ROOT/'cpp_app/tests/camera_frames.cpp'),*flags,'-lpthread',
                             '-Wl,--gc-sections','-o',str(executable)],check=True,capture_output=True,timeout=60)
             result=subprocess.run([str(executable)],check=True,capture_output=True,text=True,timeout=10)
             self.assertIn('PASS: corrupted/decode-only/gap frames rejected',result.stdout)

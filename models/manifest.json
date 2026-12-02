@@ -12,8 +12,8 @@
     "sha256": "00f44be5594e9a55efe49d0708886ab30a3da5c057f74956876fdb15b63c6d0f"
   },
   "models/hand/hand_landmarks_detector_batch2.onnx": {
-    "bytes": 5484469,
-    "sha256": "ed746fd49ec60d793f23b829baf0cf1cf93d4ae7b2e1e2c1716d635506320278"
+    "bytes": 5481039,
+    "sha256": "4a62de705380e12bd456a8abf3192f38c99c2204e18a7fdf92faa026eeb089df"
   },
   "models/hand/hand_landmarks_detector.onnx": {
     "bytes": 5484469,

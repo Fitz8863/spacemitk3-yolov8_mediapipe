@@ -1,8 +1,0 @@
-/build/
-/cpp_app/
-/config.json
-/testdata
-/models/yolo
-/models/hand/hand_detector.onnx
-/models/hand/hand_landmarks_detector.onnx
-/models/hand/hand_landmarks_detector_batch2.onnx
