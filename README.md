@@ -1,6 +1,6 @@
-# SpaceMIT K3 双摄六模型识别
+# SpaceMIT K3 双路六模型识别
 
-在 SpaceMIT K3 上运行两路摄像头：每路各运行 person/face YOLOv8n、YOLOv8s 和 MediaPipe 手部识别，共六个实时窗口。
+SpaceMIT K3 默认从两路独立输入循环播放随项目交付的一分钟视频，接上摄像头也可切换为现场演示。每路运行 person/face YOLOv8n、YOLOv8s 和 MediaPipe 手部识别，共六个窗口。
 
 ## 快速开始
 
@@ -19,9 +19,9 @@
 
 ### 2. 运行
 
-    ./run_cpp.sh --config config.json
+    ./run_cpp.sh
 
-此命令读取仓库根目录的 config.json，使用当前选定的 FP16 双手优化模型。终端每秒原位更新六路 FPS 表，窗口 HUD 和终端表格使用同一组最近约一秒的推理/显示 FPS 样本；首个样本生成前 HUD 显示 --。--no-display 模式下显示 FPS 为 --。程序默认持续运行，按 Ctrl+C、Q、Esc 或关闭任一窗口即可退出，并统一停止六个模型和两路摄像头。
+此命令读取仓库根目录的 `config.json`。两路各自打开 `demo/customer-demo.mp4`，可直接在无摄像头的 K3 上演示。终端每秒更新六路 FPS 表。窗口 HUD 的 I、D 分别对应同一轮表格的 INFER FPS、DISPLAY FPS。首个样本生成前 HUD 显示 --。按 Ctrl+C、Q、Esc 或关闭任一窗口即可退出。
 
 限时或无桌面运行：
 
@@ -34,16 +34,27 @@
 
 ## 修改配置
 
-运行命令通过 --config config.json 读取仓库根目录的 config.json。修改配置前先退出程序；保存后再次运行即可，无需重新编译。
+在 `config.json` 的 `streams` 数组中选择两路输入。保存配置后重新运行即可。
 
 | 配置位置 | 常用参数 | 用途 |
 |---|---|---|
-| streams | source、width、height、fps、decoder | 摄像头设备路径、分辨率、输入帧率和解码器。按实际接线修改 /dev/video1、/dev/video3。 |
+| streams | type、source、width、height、fps、decoder | 每路可独立选择 `file` 或 `camera`。填写输入的实际宽、高、帧率。 |
 | display | enabled、preview_width、positions | 是否显示窗口、预览宽度和各窗口位置。 |
 | yolov8n、yolov8s 及对应 _2 项 | model、conf、classes | YOLO 模型文件、置信度阈值和类别名称；换模型时类别名称要与模型输出对应。 |
 | mediapi、mediapi_2 | models、detection_confidence、presence_confidence、tracking、recheck_interval | MediaPipe 模型目录、识别阈值和跟踪/重检设置。 |
 
-修改摄像头时请改 streams 数组；顶层 camera 是历史遗留字段，当前 C++ 程序不读取。pipeline.prepare_fps 控制采集准备帧率，需不低于 target_fps 且不高于两路摄像头支持的帧率。routes、ep_affinity 和 intra_threads 是当前 K3 的固定资源分配，请保持默认值；max_hands 固定为 2。编辑 JSON 时保留双引号和逗号格式。
+**视频演示**支持含一条 H.264 视频轨的 MP4。样片为 1280×720、30 FPS。换片时同时更新 `source`、`width`、`height`、`fps`。相对路径先从配置文件所在目录查找，再从项目根目录查找，也可填绝对路径。文件按原始时间戳播放，两个输入可指向同一个文件，各自选择最新帧。`loop` 默认是 `true`。设为 `false` 时，该路播完会结束整组演示。
+
+**切换回双摄像头**时，把 `streams` 的值换成下面的数组。请按板端实际设备节点填写 `source`。也可以只替换其中一路，组合使用摄像头和文件。
+
+```json
+[
+  {"name":"camera", "type":"camera", "source":"/dev/video1", "width":1280, "height":720, "fps":30, "decoder":"vpu"},
+  {"name":"camera2", "type":"camera", "source":"/dev/video3", "width":1920, "height":1080, "fps":30, "decoder":"vpu"}
+]
+```
+
+两路摄像头分别使用独立设备。保留 `name` 及 `routes` 即可沿用现有六模型分配。解码可选 `vpu`、`cpu` 或 `auto`，其中 `auto` 在硬件解码启动失败时尝试软件解码。`pipeline.prepare_fps` 需介于 `target_fps` 与两路输入的最低帧率之间。C++ 从 `streams` 读取输入，顶层 `camera` 是历史字段。
 
 ## 兼容性与性能说明
 

@@ -93,9 +93,10 @@ def _normalize_stream(stream, index, config_path, defaults):
         if int(item[key]) != item[key] or int(item[key]) % 2:
             raise ValueError(f'{name} dimensions must be even integers')
         item[key] = int(item[key])
-    if int(item['fps']) != item['fps']:
-        raise ValueError(f'{name}.fps must be an integer for the camera bridge')
-    item['fps'] = int(item['fps'])
+    if kind == 'camera':
+        if int(item['fps']) != item['fps']:
+            raise ValueError(f'{name}.fps must be an integer for the camera bridge')
+        item['fps'] = int(item['fps'])
     if item['decoder'] not in {'vpu', 'cpu', 'auto'}:
         raise ValueError('stream decoder must be vpu/cpu/auto')
     return item
@@ -104,15 +105,13 @@ def _normalize_stream(stream, index, config_path, defaults):
 def _validate_stream_routes(cfg, config_path):
     streams = cfg.get('streams')
     if not isinstance(streams, list) or len(streams) != 2:
-        raise ValueError('streams must contain exactly two cameras')
+        raise ValueError('streams must contain exactly two inputs')
     defaults = {'width': 1280, 'height': 720, 'fps': 30}
     normalized = [_normalize_stream(item, i, config_path, defaults) for i, item in enumerate(streams)]
     names = [item['name'] for item in normalized]
     if len(set(names)) != len(names):
         raise ValueError('stream names must be unique')
-    if any(item['type'] != 'camera' for item in normalized):
-        raise ValueError('six-model mode requires two camera streams')
-    devices = [Path(item['source']).resolve() for item in normalized]
+    devices = [Path(item['source']).resolve() for item in normalized if item['type'] == 'camera']
     if len(set(devices)) != len(devices):
         raise ValueError('camera streams must use distinct devices')
     routes = cfg.get('routes')

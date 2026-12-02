@@ -46,7 +46,7 @@ static const StreamConfig &stream_for(const AppConfig &c, const std::string &nam
     for (const auto &s : c.streams)
         if (s.name == name)
             return s;
-    throw std::runtime_error("unknown camera " + name);
+    throw std::runtime_error("unknown stream " + name);
 }
 static std::string pool_name(const AppConfig &c, const Options &o, const std::string &stream) {
     return stream == c.streams[0].name ? o.pool1 : o.pool2;
@@ -66,26 +66,12 @@ static void source_worker(const AppConfig &c, const Options &o, RuntimeControl &
     bind_x100();
     auto &s = stream_for(c, name);
     auto pool = open_pool(c, o, name, false);
-    CameraApi api(c.root / "build/liball_camera.so");
-    struct Handles {
-        CameraApi &a;
-        void *camera = nullptr;
-        void *gpu = nullptr;
-        ~Handles() {
-            if (gpu)
-                a.gpu_close(gpu);
-            if (camera)
-                a.close(camera);
-        }
-    } handles{api};
     wait_for_start(control);
     if (stopped(control))
         return;
-    handles.camera = api.open(s.source.c_str(), s.width, s.height, s.fps, s.decoder.c_str());
-    if (!handles.camera)
-        throw std::runtime_error(api.error());
-    handles.gpu = api.gpu_create(640, 640);
-    if (!handles.gpu)
+    SourceApi api(c.root / "build/liball_camera.so", s);
+    std::unique_ptr<void, decltype(api.gpu_close)> gpu(api.gpu_create(640, 640), api.gpu_close);
+    if (!gpu)
         throw std::runtime_error(api.gpu_error());
     const unsigned source_id = name == c.streams[0].name ? 0 : 1;
     control.source_ready(source_id);
@@ -104,12 +90,14 @@ static void source_worker(const AppConfig &c, const Options &o, RuntimeControl &
         // The native decoder copies directly into its final shared NV12 slot.
         // If all slots are leased, drain into the bounded discard buffer.
         uint8_t *pixels = accepted ? writer.nv12 : nv12.data();
-        int rc = api.read(handles.camera, pixels, nv12.size(), &pts, 1000);
-        if (rc < 0)
-            throw std::runtime_error(api.error());
+        int rc = api.read(pixels, nv12.size(), &pts, 1000);
+        if (rc == 2) { // End of a non-looping file.
+            control.request_stop();
+            break;
+        }
         if (!rc) {
             if (++timeouts >= 10)
-                throw std::runtime_error("camera timed out for 10 seconds");
+                throw std::runtime_error(name + ": input timed out for 10 seconds");
             continue;
         }
         timeouts = 0;
@@ -118,7 +106,7 @@ static void source_worker(const AppConfig &c, const Options &o, RuntimeControl &
         if (accepted) {
             float scale = 1;
             int px = 0, py = 0;
-            if (api.gpu_run(handles.gpu, pixels, s.width, s.height, writer.tensor, 3 * 640 * 640, &scale, &px,
+            if (api.gpu_run(gpu.get(), pixels, s.width, s.height, writer.tensor, 3 * 640 * 640, &scale, &px,
                             &py, &gpu_ms))
                 throw std::runtime_error(api.gpu_error());
             cv::Mat raw(s.height * 3 / 2, s.width, CV_8UC1, pixels),
@@ -372,7 +360,7 @@ static void print_fps_table(const AppConfig &c, const FpsSamples &samples, doubl
     out << std::fixed << std::setprecision(2)
         << "Live FPS (last " << elapsed << " s)\n"
         << "+--------------+----------+-----------+-------------+\n"
-        << "| MODEL        | CAMERA   | INFER FPS | DISPLAY FPS |\n"
+        << "| MODEL        | STREAM   | INFER FPS | DISPLAY FPS |\n"
         << "+--------------+----------+-----------+-------------+\n";
     for (unsigned i = 0; i < worker_names.size(); ++i) {
         const double infer_fps = samples[i].inference_fps;

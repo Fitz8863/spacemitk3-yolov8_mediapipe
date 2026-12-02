@@ -10,21 +10,26 @@ class ConfigTests(unittest.TestCase):
     def original(self):
         return json.loads((ROOT/'config.json').read_text())
 
-    def test_both_cameras_have_three_models_and_fixed_cores(self):
+    def camera_config(self):
+        cfg = self.original()
+        for stream, device in zip(cfg['streams'], ['/dev/video1', '/dev/video3']):
+            stream.update(type='camera', source=device)
+        return cfg
+
+    def test_default_file_streams_have_three_models_and_fixed_cores(self):
         cfg=load('config.json')
         self.assertEqual(len(WORKERS),6)
         self.assertEqual([s['name'] for s in cfg['streams']],['camera','camera2'])
-        self.assertEqual([s['type'] for s in cfg['streams']],['camera','camera'])
+        self.assertEqual([s['type'] for s in cfg['streams']],['file','file'])
         for name,(cores,threads) in CORES.items():
             self.assertEqual(cfg[name]['ep_affinity'],cores)
             self.assertEqual(cfg[name]['intra_threads'],threads)
-            expected='/dev/video3' if name.endswith('_2') else '/dev/video1'
-            self.assertEqual(stream_for(cfg,name)['source'],expected)
+            self.assertEqual(stream_for(cfg,name)['source'],str(ROOT/'demo/customer-demo.mp4'))
             if MODEL_TYPES[name]=='mediapi':self.assertEqual(cfg[name]['max_hands'],2)
             else:self.assertTrue(Path(cfg[name]['model']).is_file())
         for camera in ['camera','camera2']:
             self.assertEqual({MODEL_TYPES[name] for name,route in cfg['routes'].items() if route==camera},{'yolov8n','yolov8s','mediapi'})
-        self.assertEqual(cfg['display']['preview_width'],480)
+        self.assertEqual(cfg['display']['preview_width'],640)
         self.assertEqual(set(cfg['display']['positions']),set(WORKERS))
 
     def test_every_group_rejects_core_migration(self):
@@ -58,7 +63,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_rejects_duplicate_camera_or_stream_name(self):
         for field,value in [('source','/dev/video1'),('name','camera')]:
-            cfg=self.original();cfg['streams'][1][field]=value
+            cfg=self.camera_config();cfg['streams'][1][field]=value
             with self.assertRaises(ValueError):self.check(cfg)
 
     def test_duplicate_device_alias_is_rejected(self):
@@ -69,7 +74,7 @@ class ConfigTests(unittest.TestCase):
             def resolve(path,*args,**kwargs):
                 if str(path) in ['/dev/video1','/dev/v4l/by-id/alias']:return target
                 return original_resolve(path,*args,**kwargs)
-            cfg=self.original();cfg['streams'][1]['source']='/dev/v4l/by-id/alias'
+            cfg=self.camera_config();cfg['streams'][1]['source']='/dev/v4l/by-id/alias'
             with patch.object(Path,'resolve',resolve),self.assertRaises(ValueError):self.check(cfg)
 
     def test_rejects_insufficient_capture_rate(self):

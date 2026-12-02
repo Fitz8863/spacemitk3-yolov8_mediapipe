@@ -10,7 +10,9 @@ inline const std::map<std::string, std::vector<int>> worker_cores = {
     {"yolov8n_2", {12}}, {"yolov8s_2", {13, 14}}, {"mediapi_2", {15}}};
 struct StreamConfig {
     std::string name, type, source, decoder;
-    int width = 0, height = 0, fps = 0;
+    int width = 0, height = 0;
+    double fps = 0;
+    bool loop = true;
 };
 struct WorkerConfig {
     std::string name, model, models, affinity;
