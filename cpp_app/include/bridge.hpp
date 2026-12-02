@@ -2,8 +2,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 namespace cppall {
+struct StreamConfig;
 class NativeLibrary {
   public:
     explicit NativeLibrary(const std::filesystem::path &path);
@@ -37,18 +39,20 @@ struct YoloApi {
     void (*destroy)(void *);
     explicit YoloApi(const std::filesystem::path &path);
 };
-struct CameraApi {
-    NativeLibrary library;
-    void *(*open)(const char *, int, int, int, const char *);
-    int (*read)(void *, uint8_t *, std::size_t, double *, int);
-    const char *(*error)();
-    const char *(*status)(void *);
-    void (*close)(void *);
+class SourceApi {
+  public:
+    SourceApi(const std::filesystem::path &library, const StreamConfig &stream);
+    int read(uint8_t *nv12, std::size_t capacity, double *pts, int timeout_ms) const;
     void *(*gpu_create)(int, int);
     int (*gpu_run)(void *, const uint8_t *, int, int, float *, std::size_t, float *, int *, int *, double *);
     const char *(*gpu_error)();
     const char *(*gpu_device)(void *);
     void (*gpu_close)(void *);
-    explicit CameraApi(const std::filesystem::path &path);
+  private:
+    NativeLibrary library_;
+    using Close = void (*)(void *);
+    std::unique_ptr<void, Close> input_;
+    int (*read_)(void *, uint8_t *, std::size_t, double *, int);
+    const char *(*error_)();
 };
 } // namespace cppall

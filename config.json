@@ -88,8 +88,9 @@
   "streams": [
     {
       "name": "camera",
-      "type": "camera",
-      "source": "/dev/video1",
+      "type": "file",
+      "source": "demo/customer-demo.mp4",
+      "loop": true,
       "width": 1280,
       "height": 720,
       "fps": 30,
@@ -97,10 +98,11 @@
     },
     {
       "name": "camera2",
-      "type": "camera",
-      "source": "/dev/video3",
-      "width": 1920,
-      "height": 1080,
+      "type": "file",
+      "source": "demo/customer-demo.mp4",
+      "loop": true,
+      "width": 1280,
+      "height": 720,
       "fps": 30,
       "decoder": "vpu"
     }

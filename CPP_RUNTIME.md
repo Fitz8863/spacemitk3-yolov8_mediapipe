@@ -38,18 +38,18 @@ ssh -t spacemit-k3 'cd /home/spacemit/projects/kehu_11.9-cpp && ./run_cpp.sh --c
 ./run_cpp.sh --config config.json --no-display --duration 80
 ```
 
-Q、Esc、关闭任一窗口或 Ctrl+C 都会停止全部 worker 并释放摄像头。不要同时启动 Python 和 C++ 版本抢占摄像头。--duration 从两路摄像头初始化完成后开始计时；默认运行到手动停止。
+Q、Esc、关闭任一窗口或 Ctrl+C 都会停止全部 worker 并释放输入。`--duration` 从两路输入就绪后开始计时。默认循环演示，使用 `loop: false` 的文件播完时整组正常退出。
 
 运行时不需要 Python。主进程和八个 worker 都是 C++ 程序；仅开发时的数值对照、生命周期与报告校验脚本使用 Python。主进程每秒从共享完成计数器计算六路最近间隔的推理/显示 FPS，并将同一组样本同时提供给终端表格和窗口 HUD；没有显示时表格显示 FPS 标为 --。首个样本生成前 HUD 显示 --。计数只在共享内存中维护，不写日志文件。部署需要项目内的 build/*.so、cpp_app/build/all_cpp、模型和 config.json，以及板端已有动态库；不要只复制一个二进制。
 
-## 与现有版本相同的配置
+## 输入与模型分配
 
-两摄像头、六窗口、person/face 类别保持现有配置。固定核组如下：
+默认配置的两路输入分别打开 `demo/customer-demo.mp4`，在第一次发布 NV12 帧前核对文件宽、高、帧率。每路独立按视频时间戳播放并循环。部署默认配置时将 `demo/` 随模型和配置一起复制。切换为现场演示时，在 `config.json` 的 `streams` 中选择摄像头设备。输入名及其模型核组如下。
 
-| 摄像头 | YOLO n | YOLO s | MediaPipe |
+| 输入名（可选摄像头） | YOLO n | YOLO s | MediaPipe |
 |---|---|---|---|
-| `/dev/video1`，1280×720@30 | 8 | 9;10 | 11 |
-| `/dev/video3`，1920×1080@30 | 12 | 13;14 | 15 |
+| `camera`（`/dev/video1`，1280×720@30） | 8 | 9;10 | 11 |
+| `camera2`（`/dev/video3`，1920×1080@30） | 12 | 13;14 | 15 |
 
 MediaPipe 保留原 FP16 权重/激活、FP32 输入输出、双手 batch2、tracking 和 recheck_interval=3。摄像头/VPU/OpenCL/YOLO 算法复用原 C++ 实现。采集线程在共享槽里准备 NV12、BGR、preview 和 YOLO tensor；消费者持有租约期间不会覆盖输入。每路模型独立消费最新帧；显示结果必须对应其实际推理帧。
 

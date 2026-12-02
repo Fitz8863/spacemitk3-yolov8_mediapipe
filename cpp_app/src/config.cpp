@@ -52,20 +52,33 @@ AppConfig load_config(const std::filesystem::path &path) {
         v.width = s.at("width");
         v.height = s.at("height");
         v.fps = s.at("fps");
-        if (v.type != "camera" || !v.source.starts_with("/dev/") || v.width <= 0 || v.height <= 0 ||
-            v.width % 2 || v.height % 2 || v.fps <= 0)
-            throw std::runtime_error("invalid camera configuration");
+        if (v.width <= 0 || v.height <= 0 || v.width % 2 || v.height % 2 ||
+            v.width != s.at("width").get<double>() || v.height != s.at("height").get<double>() ||
+            !std::isfinite(v.fps) || v.fps <= 0)
+            throw std::runtime_error(v.name + ": invalid input dimensions or FPS");
         if (v.decoder != "vpu" && v.decoder != "cpu" && v.decoder != "auto")
-            throw std::runtime_error("invalid camera decoder");
+            throw std::runtime_error(v.name + ": invalid input decoder");
         if (c.prepare_fps > v.fps || c.prepare_fps < c.target_fps)
-            throw std::runtime_error("prepare_fps outside target/camera bounds");
-        if (!names.insert(v.name).second ||
-            !devices.insert(std::filesystem::weakly_canonical(v.source).string()).second)
-            throw std::runtime_error("duplicate camera name/device");
+            throw std::runtime_error(v.name + ": prepare_fps outside target/input bounds");
+        if (v.name.empty() || !names.insert(v.name).second)
+            throw std::runtime_error("empty or duplicate stream name: " + v.name);
+        if (v.type == "camera") {
+            if (!v.source.starts_with("/dev/") || v.fps != std::trunc(v.fps) || v.fps > 240)
+                throw std::runtime_error(v.name + ": invalid camera configuration");
+            if (!devices.insert(std::filesystem::weakly_canonical(v.source).string()).second)
+                throw std::runtime_error("duplicate camera device: " + v.source);
+        } else if (v.type == "file") {
+            v.source = resolve_asset(c, v.source).string();
+            if (!std::filesystem::is_regular_file(v.source))
+                throw std::runtime_error(v.name + ": missing MP4 file: " + v.source);
+            v.loop = s.value("loop", true);
+        } else {
+            throw std::runtime_error(v.name + ": input type must be camera or file");
+        }
         c.streams.push_back(v);
     }
     if (c.streams.size() != 2 || j.at("routes").size() != 6)
-        throw std::runtime_error("requires two cameras and six model routes");
+        throw std::runtime_error("requires two input streams and six model routes");
     for (const auto &name : worker_names) {
         const auto &v = j.at(name);
         WorkerConfig w;
