@@ -1,4 +1,4 @@
-#include "../src/native/camera_bridge.cpp"
+#include "../../src/native/camera_bridge.cpp"
 #include <gst/app/gstappsrc.h>
 #include <iostream>
 

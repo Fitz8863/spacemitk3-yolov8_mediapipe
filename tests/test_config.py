@@ -86,8 +86,16 @@ class ConfigTests(unittest.TestCase):
         for name in ['yolov8n_2','yolov8s_2']:
             cfg=self.original();cfg[name]['model']='models/missing.onnx'
             with self.assertRaises(ValueError):self.check(cfg)
-        cfg=self.original();cfg['mediapi_2']['models']='models/missing'
-        with self.assertRaises(ValueError):self.check(cfg)
+        loaded=load('config.json')
+        for name in ['mediapi','mediapi_2']:
+            with self.subTest(worker=name):
+                model_dir=Path(loaded[name]['models'])
+                self.assertEqual(model_dir,ROOT/'models/hand')
+                for filename in ['hand_detector.onnx','hand_landmarks_detector.onnx',
+                                 'hand_landmarks_detector_batch2.onnx']:
+                    self.assertTrue((model_dir/filename).is_file())
+            cfg=self.original();cfg[name]['models']='models/missing'
+            with self.subTest(worker=name,missing=True),self.assertRaises(ValueError):self.check(cfg)
 
     def test_rejects_old_three_worker_config(self):
         cfg=self.original()
