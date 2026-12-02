@@ -1,8 +1,10 @@
 #include "frame_pool.hpp"
 #include "config.hpp"
+#include "../src/hand_tracking.hpp"
 #include "inspection.hpp"
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -11,8 +13,60 @@ static void require(bool test, const char *message) {
     if (!test)
         throw std::runtime_error(message);
 }
+static HandResult synthetic_hand(float wrist_x, float wrist_y, float scale_x = 1.f,
+                                 bool mirror = false) {
+    constexpr std::array<std::array<float, 2>, 21> shape = {{
+        {0, 0},   {-20, -10}, {-35, -18}, {-48, -29}, {-58, -41}, {-20, -27}, {-22, -49},
+        {-23, -69}, {-24, -88}, {-7, -32}, {-7, -57}, {-7, -79}, {-7, -98}, {8, -29},
+        {10, -51}, {11, -70}, {12, -86}, {23, -24}, {27, -43}, {29, -59}, {31, -73},
+    }};
+    HandResult hand;
+    hand.presence = .8f;
+    for (int i = 0; i < 21; ++i) {
+        const float x = shape[i][0] * scale_x * (mirror ? -1.f : 1.f);
+        hand.points[i] = {wrist_x + x, wrist_y + shape[i][1], 0};
+    }
+    return hand;
+}
+static void check_hand_deduplication() {
+    auto first = synthetic_hand(70, 130);
+    auto duplicate = synthetic_hand(73, 128, 1.02f);
+    duplicate.presence = .95f;
+    require(hand_tracking::duplicate_hands(first, duplicate), "recognize duplicate hand landmarks");
+
+    auto nearby_hand = synthetic_hand(115, 130);
+    require(!hand_tracking::duplicate_hands(first, nearby_hand),
+            "keep two distinct hands with overlapping landmark bounds");
+    auto different_pose = synthetic_hand(70, 130, 1.f, true);
+    require(!hand_tracking::duplicate_hands(first, different_pose),
+            "keep different hand poses at the same location");
+
+    auto invalid = duplicate;
+    invalid.points[5].x = std::numeric_limits<float>::quiet_NaN();
+    require(!hand_tracking::duplicate_hands(first, invalid), "ignore non-finite landmark geometry");
+
+    std::vector<HandResult> hands{first};
+    std::vector<Roi> next_rois{{70, 130, 180, 0}};
+    hand_tracking::merge_hand(duplicate, {73, 128, 184, 0}, 2, hands, next_rois);
+    require(hands.size() == 1 && hands.front().presence == duplicate.presence && next_rois.size() == 1 &&
+                next_rois.front().cx == 73,
+            "retain the higher-confidence duplicate and its matching next ROI");
+    hand_tracking::merge_hand(nearby_hand, {115, 130, 180, 0}, 2, hands, next_rois);
+    require(hands.size() == 2 && next_rois.size() == 2, "retain both distinct hand tracks");
+
+    cv::Mat original(180, 240, CV_8UC3, cv::Scalar::all(0));
+    cv::Mat rendered = original.clone();
+    draw_hands(rendered, hands, 1.0);
+    for (const auto &hand : hands) {
+        const int x = int(std::nearbyint(hand.points[0].x));
+        const int y = int(std::nearbyint(hand.points[0].y));
+        require(rendered.at<cv::Vec3b>(y, x) == cv::Vec3b(40, 240, 40),
+                "draw a skeleton wrist for each accepted hand");
+    }
+}
 int main() {
     try {
+        check_hand_deduplication();
         std::string name = "/cpp_test_" + std::to_string(getpid());
         FramePool pool(name, 16, 12, 8, 3, true);
         FramePool::Writer first;
@@ -98,7 +152,8 @@ int main() {
                 "activity on requested core");
         require(!ep_activity(first_snapshot, after_snapshot, {15})["binding_verified"].get<bool>(),
                 "detect wrong active core");
-        std::cout << "PASS shared leases, latest selection, abort, backpressure, cross-process mapping\n";
+        std::cout << "PASS hand deduplication, distinct nearby hands, skeleton rendering, shared leases, "
+                     "backpressure, cross-process mapping\n";
         return 0;
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

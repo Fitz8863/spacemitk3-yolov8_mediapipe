@@ -1,4 +1,5 @@
 #include "hand_pipeline.hpp"
+#include "hand_tracking.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
@@ -200,7 +201,8 @@ std::vector<Roi> HandPipeline::decode_palms(const cv::Mat &frame) const {
     std::stable_sort(candidates.begin(), candidates.end(),
                      [](const auto &a, const auto &b) { return a.score > b.score; });
     std::vector<Roi> result;
-    while (!candidates.empty() && result.size() < size_t(config_.max_hands)) {
+    const size_t candidate_limit = size_t(config_.max_hands * 2);
+    while (!candidates.empty() && result.size() < candidate_limit) {
         const auto seed = candidates.front();
         std::array<float, 4> sb{seed.decoded[0], seed.decoded[1], seed.decoded[2], seed.decoded[3]};
         std::array<float, 18> merged{};
@@ -265,7 +267,7 @@ Roi HandPipeline::next_roi(const std::array<cv::Point3f, 21> &p) {
 bool HandPipeline::decode_landmark(const Roi &r, const std::array<std::vector<float>, 4> &out, size_t index,
                                    HandResult &hand) const {
     hand.presence = out[1][index];
-    if (hand.presence < config_.presence_confidence)
+    if (!std::isfinite(hand.presence) || hand.presence < config_.presence_confidence)
         return false;
     float co = std::cos(r.angle), si = std::sin(r.angle);
     float side = float(r.side), zscale = float(r.side / (224 * .4));
@@ -276,10 +278,15 @@ bool HandPipeline::decode_landmark(const Roi &r, const std::array<std::vector<fl
         // before promoting it for the float64 ROI-center addition.
         volatile float px = (x * co - y * si) * side, py = (x * si + y * co) * side;
         hand.points[i] = {float(double(px) + r.cx), float(double(py) + r.cy), out[0][offset + 2] * zscale};
+        if (!std::isfinite(hand.points[i].x) || !std::isfinite(hand.points[i].y) ||
+            !std::isfinite(hand.points[i].z))
+            return false;
         float wx = out[3][offset], wy = out[3][offset + 1];
         hand.world[i] = {wx * co - wy * si, wx * si + wy * co, out[3][offset + 2]};
     }
     hand.handedness = out[2][index];
+    if (!std::isfinite(hand.handedness))
+        return false;
     hand.label = hand.handedness >= .5f ? "Right" : "Left";
     hand.handedness_score = std::max(hand.handedness, 1.f - hand.handedness);
     hand.roi = r;
@@ -291,8 +298,9 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
     stats = {};
     double begin = wall_now();
     auto rois = config_.tracking ? rois_ : std::vector<Roi>{};
-    bool palm =
-        rois.empty() || (rois.size() < 2 && frame_index_ - last_detection_ >= config_.recheck_interval);
+    bool palm = rois.empty() ||
+                (rois.size() < size_t(config_.max_hands) &&
+                 frame_index_ - last_detection_ >= config_.recheck_interval);
     auto run_timed = [&](void *model, std::vector<float> &input, std::vector<float *> &out,
                          const std::vector<size_t> &sizes) {
         double cpu = cpu_now(), t = wall_now();
@@ -300,7 +308,10 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         stats.ep_caller_cpu_ms += (cpu_now() - cpu) * 1000;
         return (wall_now() - t) * 1000;
     };
-    if (palm) {
+    std::vector<Roi> detected;
+    bool palm_ran = false;
+    auto run_palm = [&] {
+        palm_ran = true;
         last_detection_ = frame_index_;
         double t = wall_now();
         crop(frame, {frame.cols / 2., frame.rows / 2., double(std::max(frame.cols, frame.rows)), 0},
@@ -309,28 +320,29 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         if (observe_tensor)
             observe_tensor("palm", palm_crop_.tensor);
         std::vector<float *> outputs{palm_raw_.data(), palm_scores_.data()};
-        stats.palm_ms = run_timed(palm_, palm_crop_.tensor, outputs, {2016 * 18, 2016});
+        stats.palm_ms += run_timed(palm_, palm_crop_.tensor, outputs, {2016 * 18, 2016});
         t = wall_now();
-        auto detected = decode_palms(frame);
+        detected = decode_palms(frame);
         for (const auto &r : detected) {
+            if (rois.size() >= size_t(config_.max_hands))
+                break;
             double maximum = 0;
             for (const auto &tracked : rois)
                 maximum = std::max(maximum, overlap(roi_box(r), roi_box(tracked)));
             if (rois.empty() || maximum <= config_.association_iou)
                 rois.push_back(r);
-            if (rois.size() >= 2)
-                break;
         }
         stats.postprocess_ms += (wall_now() - t) * 1000;
-    }
+    };
+    if (palm)
+        run_palm();
     std::vector<Roi> selected;
     for (auto r : rois)
         if (r.side >= 2 && std::isfinite(r.cx) && std::isfinite(r.cy) && std::isfinite(r.side) &&
             std::isfinite(r.angle))
             selected.push_back(r);
-    if (selected.size() > 2)
-        selected.resize(2);
-    stats.palm_runs = palm;
+    if (selected.size() > size_t(config_.max_hands))
+        selected.resize(config_.max_hands);
     stats.landmark_runs = selected.size();
     std::vector<HandResult> hands;
     std::vector<Roi> next;
@@ -338,8 +350,7 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         double t = wall_now();
         HandResult h;
         if (decode_landmark(r, outputs, index, h)) {
-            next.push_back(next_roi(h.points));
-            hands.push_back(h);
+            hand_tracking::merge_hand(h, next_roi(h.points), config_.max_hands, hands, next);
         }
         stats.postprocess_ms += (wall_now() - t) * 1000;
     };
@@ -399,6 +410,45 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
             stats.landmark_ms += run_timed(landmark_, left_crop_.tensor, outputs, {63, 1, 1, 63});
             accept(selected[i], single_out_, 0);
         }
+    if (hands.size() < size_t(config_.max_hands)) {
+        if (!palm_ran)
+            run_palm();
+
+        for (const auto &candidate : detected) {
+            if (hands.size() >= size_t(config_.max_hands))
+                break;
+            const bool already_processed =
+                std::any_of(selected.begin(), selected.end(), [&](const Roi &used) {
+                    return candidate.cx == used.cx && candidate.cy == used.cy && candidate.side == used.side &&
+                           candidate.angle == used.angle;
+                });
+            if (already_processed || candidate.side < 2 || !std::isfinite(candidate.cx) ||
+                !std::isfinite(candidate.cy) || !std::isfinite(candidate.side) ||
+                !std::isfinite(candidate.angle))
+                continue;
+
+            double cpu = cpu_now(), t = wall_now();
+            crop(frame, candidate, left_crop_, cv::BORDER_REPLICATE);
+            const double prepare_ms = (wall_now() - t) * 1000;
+            stats.landmark_prepare_ms += prepare_ms;
+            stats.landmark_prepare_cpu_ms += (cpu_now() - cpu) * 1000;
+            stats.preprocess_ms += prepare_ms;
+            if (observe_tensor)
+                observe_tensor("landmark", left_crop_.tensor);
+            std::vector<float *> outputs;
+            for (auto &v : single_out_)
+                outputs.push_back(v.data());
+            stats.landmark_ms += run_timed(landmark_, left_crop_.tensor, outputs, {63, 1, 1, 63});
+            ++stats.landmark_runs;
+
+            const double postprocess_start = wall_now();
+            HandResult hand;
+            if (decode_landmark(candidate, single_out_, 0, hand))
+                hand_tracking::merge_hand(hand, next_roi(hand.points), config_.max_hands, hands, next);
+            stats.postprocess_ms += (wall_now() - postprocess_start) * 1000;
+        }
+    }
+    stats.palm_runs = palm_ran;
     rois_ = std::move(next);
     ++frame_index_;
     stats.pipeline_ms = (wall_now() - begin) * 1000;
