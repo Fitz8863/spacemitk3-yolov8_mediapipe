@@ -298,9 +298,9 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
     stats = {};
     double begin = wall_now();
     auto rois = config_.tracking ? rois_ : std::vector<Roi>{};
-    bool palm = rois.empty() ||
-                (rois.size() < size_t(config_.max_hands) &&
-                 frame_index_ - last_detection_ >= config_.recheck_interval);
+    const bool had_two_tracks = rois.size() >= size_t(config_.max_hands);
+    const bool palm = rois.size() < size_t(config_.max_hands) &&
+                      frame_index_ - last_detection_ >= config_.recheck_interval;
     auto run_timed = [&](void *model, std::vector<float> &input, std::vector<float *> &out,
                          const std::vector<size_t> &sizes) {
         double cpu = cpu_now(), t = wall_now();
@@ -410,7 +410,7 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
             stats.landmark_ms += run_timed(landmark_, left_crop_.tensor, outputs, {63, 1, 1, 63});
             accept(selected[i], single_out_, 0);
         }
-    if (hands.size() < size_t(config_.max_hands)) {
+    if (hands.size() < size_t(config_.max_hands) && (palm_ran || had_two_tracks)) {
         if (!palm_ran)
             run_palm();
 
