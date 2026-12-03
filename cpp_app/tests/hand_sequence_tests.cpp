@@ -12,11 +12,54 @@ static void require(bool ok, const std::string &message) {
         throw std::runtime_error(message);
 }
 
-int main() {
+static void test_single_hand_rescan(const AppConfig &config) {
+    auto worker = config.workers.at("mediapi");
+    worker.tracking = true;
+    worker.landmark_batch = true;
+    worker.landmark_overlap = true;
+    worker.recheck_interval = 5;
+    HandPipeline pipeline(config.root, worker);
+    bind_x100();
+    pipeline.warmup();
+    cv::VideoCapture video(config.root / "demo/customer-demo.mp4");
+    cv::Mat frame;
+    require(video.set(cv::CAP_PROP_POS_MSEC, 35000) && video.read(frame), "read the fixed single-hand frame");
+    std::vector<std::string> calls;
+    pipeline.observe_tensor = [&](const std::string &model, const auto &) { calls.push_back(model); };
+    for (int i = 0; i <= 2 * worker.recheck_interval; ++i) {
+        calls.clear();
+        HandStats stats;
+        const auto hands = pipeline.process(frame, stats, false);
+        require(hands.size() == 1, "the tracked and redetected palm must produce one skeleton");
+        require(stats.palm_runs == (i % worker.recheck_interval == 0), "periodic palm scan cadence changed");
+        if (i > 0 && stats.palm_runs)
+            require(calls == std::vector<std::string>{"palm", "batch"},
+                    "validate the tracked hand and overlapping palm in one landmark batch");
+    }
+    // The second hand appears immediately after a rescan, at the start of the full interval.
+    require(video.set(cv::CAP_PROP_POS_MSEC, 7000) && video.read(frame), "read the fixed dual-hand frame");
+    for (int i = 0; i < worker.recheck_interval; ++i) {
+        HandStats stats;
+        const auto hands = pipeline.process(frame, stats, false);
+        if (hands.size() == 2) {
+            const auto delta = hands[0].points[0] - hands[1].points[0];
+            if (std::hypot(delta.x, delta.y) > 150)
+                return;
+        }
+    }
+    throw std::runtime_error("second distinct hand missing at the next scheduled scan");
+}
+
+int main(int argc, char **argv) {
     try {
+        cv::setNumThreads(1);
         const auto root =
             std::filesystem::canonical("/proc/self/exe").parent_path().parent_path().parent_path();
         const auto config = load_config(root / "config.json");
+        if (argc == 2 && std::string(argv[1]) == "--single-rescan") {
+            test_single_hand_rescan(config);
+            return 0;
+        }
         auto worker = config.workers.at("mediapi");
         worker.tracking = true;
         worker.recheck_interval = 1;

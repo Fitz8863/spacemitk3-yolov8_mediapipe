@@ -10,6 +10,7 @@
 namespace cppall {
 struct Roi {
     double cx = 0, cy = 0, side = 0, angle = 0;
+    bool operator==(const Roi &) const = default;
 };
 struct HandResult {
     std::array<cv::Point3f, 21> points{}, world{};

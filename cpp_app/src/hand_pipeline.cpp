@@ -56,9 +56,25 @@ std::future<void> SerialExecutor::submit(std::function<void()> fn) {
     state_->changed.notify_one();
     return f;
 }
+// The crop may still reference this frame and stack variables if the other job throws.
+template <class Work>
+static void run_during_crop(SerialExecutor &executor, std::function<void()> crop, Work work) {
+    auto finished = executor.submit(std::move(crop));
+    try {
+        work();
+    } catch (...) {
+        finished.wait();
+        throw;
+    }
+    finished.get();
+}
 static double normalize(double angle) { return angle - 2 * M_PI * std::floor((angle + M_PI) / (2 * M_PI)); }
 static std::array<double, 4> roi_box(const Roi &r) {
     return {r.cx - r.side / 2, r.cy - r.side / 2, r.cx + r.side / 2, r.cy + r.side / 2};
+}
+static bool valid_landmark_roi(const Roi &r) {
+    return r.side >= 2 && std::isfinite(r.side) && std::isfinite(r.cx) && std::isfinite(r.cy) &&
+           std::isfinite(r.angle);
 }
 template <class T> static double overlap(const std::array<T, 4> &a, const std::array<T, 4> &b) {
     double area = std::max(0., double(std::min(a[2], b[2]) - std::max(a[0], b[0]))) *
@@ -334,16 +350,43 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         }
         stats.postprocess_ms += (wall_now() - t) * 1000;
     };
-    if (palm)
+    struct CropTiming { double wall_ms, cpu_ms; };
+    auto prepare = [&](const Roi &r, Crop &scratch) -> CropTiming {
+        double cpu = cpu_now(), start = wall_now();
+        crop(frame, r, scratch, cv::BORDER_REPLICATE);
+        return {(wall_now() - start) * 1000, (cpu_now() - cpu) * 1000};
+    };
+    auto record_crop = [&](CropTiming timing) {
+        stats.landmark_prepare_ms += timing.wall_ms;
+        stats.landmark_prepare_cpu_ms += timing.cpu_ms;
+        stats.preprocess_ms += timing.wall_ms;
+    };
+    const bool tracked_crop_ready = palm && config_.landmark_overlap && rois.size() == 1 &&
+                                    valid_landmark_roi(rois.front());
+    if (tracked_crop_ready) {
+        const Roi tracked = rois.front(); // run_palm may append to rois.
+        CropTiming timing{};
+        run_during_crop(crop_executor_, [&] { timing = prepare(tracked, left_crop_); }, run_palm);
+        record_crop(timing);
+    } else if (palm) {
         run_palm();
+    }
     std::vector<Roi> selected;
-    for (auto r : rois)
-        if (r.side >= 2 && std::isfinite(r.cx) && std::isfinite(r.cy) && std::isfinite(r.side) &&
-            std::isfinite(r.angle))
+    for (const auto &r : rois)
+        if (valid_landmark_roi(r))
             selected.push_back(r);
     if (selected.size() > size_t(config_.max_hands))
         selected.resize(config_.max_hands);
-    stats.landmark_runs = selected.size();
+    const auto pending_candidate = [&](const Roi &r) {
+        return valid_landmark_roi(r) && std::find(selected.begin(), selected.end(), r) == selected.end();
+    };
+    // A single track cannot fill both slots. Its first recovery candidate is already due
+    // for landmark validation, even if the palm boxes overlap.
+    if (palm_ran && batch_ && config_.max_hands == 2 && selected.size() == 1) {
+        auto candidate = std::find_if(detected.begin(), detected.end(), pending_candidate);
+        if (candidate != detected.end())
+            selected.push_back(*candidate);
+    }
     std::vector<HandResult> hands;
     std::vector<Roi> next;
     auto accept = [&](const Roi &r, const auto &outputs, size_t index) {
@@ -354,36 +397,30 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         }
         stats.postprocess_ms += (wall_now() - t) * 1000;
     };
+    auto run_single = [&](const Roi &r, bool crop_ready) {
+        if (!crop_ready)
+            record_crop(prepare(r, left_crop_));
+        if (observe_tensor)
+            observe_tensor("landmark", left_crop_.tensor);
+        std::vector<float *> outputs;
+        for (auto &v : single_out_)
+            outputs.push_back(v.data());
+        stats.landmark_ms += run_timed(landmark_, left_crop_.tensor, outputs, {63, 1, 1, 63});
+        ++stats.landmark_runs;
+        accept(r, single_out_, 0);
+    };
     if (selected.size() == 2 && batch_) {
         double t = wall_now();
-        double cpu0 = 0, cpu1 = 0, wall0 = 0, wall1 = 0;
-        auto future = crop_executor_.submit([&] {
-            double cpu = cpu_now(), t0 = wall_now();
-            crop(frame, selected[1], right_crop_, cv::BORDER_REPLICATE);
-            wall1 = (wall_now() - t0) * 1000;
-            cpu1 = (cpu_now() - cpu) * 1000;
-        });
-        std::exception_ptr error;
-        try {
-            double cpu = cpu_now(), t0 = wall_now();
-            crop(frame, selected[0], left_crop_, cv::BORDER_REPLICATE);
-            wall0 = (wall_now() - t0) * 1000;
-            cpu0 = (cpu_now() - cpu) * 1000;
-        } catch (...) {
-            error = std::current_exception();
+        if (tracked_crop_ready) {
+            record_crop(prepare(selected[1], right_crop_));
+        } else {
+            CropTiming left{}, right{};
+            run_during_crop(crop_executor_, [&] { right = prepare(selected[1], right_crop_); },
+                                           [&] { left = prepare(selected[0], left_crop_); });
+            record_crop(left);
+            record_crop(right);
         }
-        try {
-            future.get();
-        } catch (...) {
-            if (!error)
-                error = std::current_exception();
-        }
-        if (error)
-            std::rethrow_exception(error);
-        stats.landmark_prepare_ms = wall0 + wall1;
-        stats.landmark_prepare_cpu_ms = cpu0 + cpu1;
         stats.landmark_prepare_wait_ms = (wall_now() - t) * 1000;
-        stats.preprocess_ms += wall0 + wall1;
         std::copy(left_crop_.tensor.begin(), left_crop_.tensor.end(), batch_tensor_.begin());
         std::copy(right_crop_.tensor.begin(), right_crop_.tensor.end(),
                   batch_tensor_.begin() + left_crop_.tensor.size());
@@ -393,23 +430,13 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         for (auto &v : batch_out_)
             outputs.push_back(v.data());
         stats.landmark_ms = run_timed(batch_, batch_tensor_, outputs, {126, 2, 2, 126});
+        stats.landmark_runs += 2;
         accept(selected[0], batch_out_, 0);
         accept(selected[1], batch_out_, 1);
-    } else
-        for (size_t i = 0; i < selected.size(); ++i) {
-            double cpu = cpu_now(), t = wall_now();
-            crop(frame, selected[i], left_crop_, cv::BORDER_REPLICATE);
-            stats.landmark_prepare_ms += (wall_now() - t) * 1000;
-            stats.landmark_prepare_cpu_ms += (cpu_now() - cpu) * 1000;
-            stats.preprocess_ms += (wall_now() - t) * 1000;
-            if (observe_tensor)
-                observe_tensor("landmark", left_crop_.tensor);
-            std::vector<float *> outputs;
-            for (auto &v : single_out_)
-                outputs.push_back(v.data());
-            stats.landmark_ms += run_timed(landmark_, left_crop_.tensor, outputs, {63, 1, 1, 63});
-            accept(selected[i], single_out_, 0);
-        }
+    } else {
+        for (size_t i = 0; i < selected.size(); ++i)
+            run_single(selected[i], i == 0 && tracked_crop_ready);
+    }
     if (hands.size() < size_t(config_.max_hands) && (palm_ran || had_two_tracks)) {
         if (!palm_ran)
             run_palm();
@@ -417,35 +444,8 @@ std::vector<HandResult> HandPipeline::process(const cv::Mat &frame, HandStats &s
         for (const auto &candidate : detected) {
             if (hands.size() >= size_t(config_.max_hands))
                 break;
-            const bool already_processed =
-                std::any_of(selected.begin(), selected.end(), [&](const Roi &used) {
-                    return candidate.cx == used.cx && candidate.cy == used.cy && candidate.side == used.side &&
-                           candidate.angle == used.angle;
-                });
-            if (already_processed || candidate.side < 2 || !std::isfinite(candidate.cx) ||
-                !std::isfinite(candidate.cy) || !std::isfinite(candidate.side) ||
-                !std::isfinite(candidate.angle))
-                continue;
-
-            double cpu = cpu_now(), t = wall_now();
-            crop(frame, candidate, left_crop_, cv::BORDER_REPLICATE);
-            const double prepare_ms = (wall_now() - t) * 1000;
-            stats.landmark_prepare_ms += prepare_ms;
-            stats.landmark_prepare_cpu_ms += (cpu_now() - cpu) * 1000;
-            stats.preprocess_ms += prepare_ms;
-            if (observe_tensor)
-                observe_tensor("landmark", left_crop_.tensor);
-            std::vector<float *> outputs;
-            for (auto &v : single_out_)
-                outputs.push_back(v.data());
-            stats.landmark_ms += run_timed(landmark_, left_crop_.tensor, outputs, {63, 1, 1, 63});
-            ++stats.landmark_runs;
-
-            const double postprocess_start = wall_now();
-            HandResult hand;
-            if (decode_landmark(candidate, single_out_, 0, hand))
-                hand_tracking::merge_hand(hand, next_roi(hand.points), config_.max_hands, hands, next);
-            stats.postprocess_ms += (wall_now() - postprocess_start) * 1000;
+            if (pending_candidate(candidate))
+                run_single(candidate, false);
         }
     }
     stats.palm_runs = palm_ran;
