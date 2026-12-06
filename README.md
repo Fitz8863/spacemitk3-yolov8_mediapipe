@@ -11,6 +11,7 @@ sudo apt update
 sudo apt install -y build-essential cmake pkg-config \
   libopencv-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-bad \
   ocl-icd-opencl-dev opencl-headers \
   spacemit-onnxruntime spacemit-runtime
 ```
