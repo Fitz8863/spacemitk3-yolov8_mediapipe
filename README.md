@@ -4,7 +4,18 @@ K3 C++ 程序从两路独立输入读取画面，每路运行 YOLOv8n、YOLOv8s 
 
 ## 快速开始
 
-在板端安装项目配套的 SpaceMIT EP、ORT、SpeRT 运行环境，以及 GCC、CMake、OpenCV、GStreamer、OpenCL 开发环境。程序不会安装或替换系统组件。
+首次在新设备从源码构建前，请先在运行 Bianbu 的 SpaceMIT K3 上安装构建依赖及配套运行环境。程序不会自动安装或替换系统组件。
+
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake pkg-config \
+  libopencv-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  ocl-icd-opencl-dev opencl-headers \
+  spacemit-onnxruntime spacemit-runtime
+```
+
+依赖安装完成后再克隆、编译和运行项目。
 
 ```bash
 git clone https://github.com/Fitz8863/spacemitk3-yolov8_mediapipe.git
