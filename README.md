@@ -11,12 +11,14 @@ sudo apt update
 sudo apt install -y build-essential cmake pkg-config \
   libopencv-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-  gstreamer1.0-plugins-bad \
+  gstreamer1.0-plugins-bad gstreamer1.0-tools \
   ocl-icd-opencl-dev opencl-headers \
-  spacemit-onnxruntime spacemit-runtime
+  mpp spacemit-onnxruntime spacemit-runtime
 ```
 
 依赖安装完成后再克隆、编译和运行项目。
+
+`mpp` 提供 SpacemiT Media Process Platform 运行环境，GStreamer 的 `spacemitdec` 解码器依赖该运行库。`gstreamer1.0-tools` 提供 `gst-inspect-1.0`，可用于检查解码器插件是否已加载。
 
 ```bash
 git clone https://github.com/Fitz8863/spacemitk3-yolov8_mediapipe.git
